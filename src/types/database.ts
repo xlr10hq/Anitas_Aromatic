@@ -25,11 +25,23 @@ export const MOVEMENT_TYPES = [
   "damage",
   "adjustment",
 ] as const;
+export const SUPPLIER_TYPES = ["manufacturer", "packaging_supplier"] as const;
+export const PACKAGING_CATEGORIES = [
+  "bottle",
+  "cap",
+  "dropper",
+  "label",
+  "box",
+  "pouch",
+  "other",
+] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];
 export type LocationType = (typeof LOCATION_TYPES)[number];
 export type ItemType = (typeof ITEM_TYPES)[number];
 export type MovementType = (typeof MOVEMENT_TYPES)[number];
+export type SupplierType = (typeof SUPPLIER_TYPES)[number];
+export type PackagingCategory = (typeof PACKAGING_CATEGORIES)[number];
 
 // ---------------------------------------------------------------------------
 // Row / Insert / Update types
@@ -63,8 +75,10 @@ export type StorageLocationRow = {
   name: string;
   location_type: LocationType;
   city: string | null;
+  address: string | null;
   is_active: boolean;
   created_at: string;
+  updated_at: string | null;
 };
 
 export type StorageLocationInsert = {
@@ -72,11 +86,73 @@ export type StorageLocationInsert = {
   name: string;
   location_type: LocationType;
   city?: string | null;
+  address?: string | null;
   is_active?: boolean;
   created_at?: string;
+  updated_at?: string;
 };
 
 export type StorageLocationUpdate = Partial<StorageLocationInsert>;
+
+export type SupplierRow = {
+  id: string;
+  name: string;
+  supplier_type: SupplierType;
+  gstin: string | null;
+  contact_name: string | null;
+  contact_email: string | null;
+  phone: string | null;
+  lead_time_days: number | null;
+  linked_location_id: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SupplierInsert = {
+  id?: string;
+  name: string;
+  supplier_type: SupplierType;
+  gstin?: string | null;
+  contact_name?: string | null;
+  contact_email?: string | null;
+  phone?: string | null;
+  lead_time_days?: number | null;
+  linked_location_id?: string | null;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type SupplierUpdate = Partial<SupplierInsert>;
+
+export type PackagingMaterialRow = {
+  id: string;
+  packaging_code: string;
+  name: string;
+  category: PackagingCategory;
+  unit_of_measure: string;
+  reorder_point: number;
+  default_supplier_id: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PackagingMaterialInsert = {
+  id?: string;
+  packaging_code: string;
+  name: string;
+  category: PackagingCategory;
+  unit_of_measure?: string;
+  reorder_point?: number;
+  default_supplier_id?: string | null;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type PackagingMaterialUpdate = Partial<PackagingMaterialInsert>;
 
 export type BatchRow = {
   id: string;
@@ -194,6 +270,34 @@ export type Database = {
         Update: StorageLocationUpdate;
         Relationships: [];
       };
+      suppliers: {
+        Row: SupplierRow;
+        Insert: SupplierInsert;
+        Update: SupplierUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "suppliers_linked_location_id_fkey";
+            columns: ["linked_location_id"];
+            isOneToOne: true;
+            referencedRelation: "storage_locations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      packaging_materials: {
+        Row: PackagingMaterialRow;
+        Insert: PackagingMaterialInsert;
+        Update: PackagingMaterialUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "packaging_materials_default_supplier_id_fkey";
+            columns: ["default_supplier_id"];
+            isOneToOne: false;
+            referencedRelation: "suppliers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       batches: {
         Row: BatchRow;
         Insert: BatchInsert;
@@ -231,6 +335,8 @@ export type Database = {
       location_type: LocationType;
       item_type: ItemType;
       movement_type: MovementType;
+      supplier_type: SupplierType;
+      packaging_category: PackagingCategory;
     };
     CompositeTypes: {
       [_ in never]: never;
@@ -249,6 +355,8 @@ export const userRoleSchema = z.enum(USER_ROLES);
 export const locationTypeSchema = z.enum(LOCATION_TYPES);
 export const itemTypeSchema = z.enum(ITEM_TYPES);
 export const movementTypeSchema = z.enum(MOVEMENT_TYPES);
+export const supplierTypeSchema = z.enum(SUPPLIER_TYPES);
+export const packagingCategorySchema = z.enum(PACKAGING_CATEGORIES);
 
 export const uuidSchema = z.uuid("Must be a valid UUID");
 
