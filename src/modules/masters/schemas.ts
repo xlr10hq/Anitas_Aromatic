@@ -93,7 +93,6 @@ export const createSupplierSchema = z
     contact_email: optionalEmail,
     phone: optionalText(30),
     lead_time_days: nonNegativeInt("Lead time").optional(),
-    linked_location_id: uuidSchema.nullable().optional(),
     is_active: z.boolean().optional(),
   })
   .strict();

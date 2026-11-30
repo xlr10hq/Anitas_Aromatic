@@ -53,6 +53,23 @@ function toSupplierListItem(row: SupplierQueryRow): SupplierListItem {
   };
 }
 
+/**
+ * The supplier trigger owns `linked_location_id` and the manufacturer ->
+ * packaging_supplier rule. Translate its exceptions into UI-friendly copy,
+ * while passing every other Postgres message through unchanged.
+ */
+function mapSupplierWriteError(message: string): string {
+  if (message.includes("Cannot change a manufacturer to a packaging_supplier")) {
+    return "This supplier owns a factory location and cannot be changed to a packaging supplier.";
+  }
+
+  if (message.includes("linked_location_id is database-managed")) {
+    return "The linked factory location is managed automatically and cannot be set or changed.";
+  }
+
+  return message;
+}
+
 async function fetchSupplierById(
   supabase: MastersClient,
   id: string,
@@ -132,7 +149,10 @@ export async function createSupplier(
     .single();
 
   if (error || !created) {
-    return { data: null, error: error?.message ?? "Could not create supplier." };
+    return {
+      data: null,
+      error: error ? mapSupplierWriteError(error.message) : "Could not create supplier.",
+    };
   }
 
   // Re-read so the auto-created location (trigger) is included.
@@ -167,7 +187,7 @@ export async function updateSupplier(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: mapSupplierWriteError(error.message) };
   }
 
   if (!updated) {

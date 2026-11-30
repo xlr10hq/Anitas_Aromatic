@@ -15,9 +15,14 @@ import {
 } from "./schemas";
 import type { ActionResult, PackagingMaterialListItem } from "./types";
 
-/** Embedded supplier needs the FK hint so PostgREST resolves the right join. */
+/**
+ * Embedded supplier is a LEFT JOIN: no `!inner` hint. Viewers can read
+ * packaging materials but not suppliers, so an inner join would hide every
+ * row. With a left join they still get the packaging row with
+ * `default_supplier: null`.
+ */
 const PACKAGING_SELECT =
-  "id,packaging_code,name,category,unit_of_measure,reorder_point,default_supplier_id,is_active,created_at,updated_at,default_supplier:suppliers!packaging_materials_default_supplier_id_fkey(name)";
+  "id,packaging_code,name,category,unit_of_measure,reorder_point,default_supplier_id,is_active,created_at,updated_at,default_supplier:suppliers!packaging_materials_default_supplier_id_fkey(id,name)";
 
 type PackagingQueryRow = {
   id: string;
@@ -30,7 +35,7 @@ type PackagingQueryRow = {
   is_active: boolean;
   created_at: string;
   updated_at: string;
-  default_supplier: { name: string } | null;
+  default_supplier: { id: string; name: string } | null;
 };
 
 function toPackagingMaterialListItem(row: PackagingQueryRow): PackagingMaterialListItem {

@@ -74,7 +74,24 @@ create table if not exists public.suppliers (
 comment on table public.suppliers is
   'Contract manufacturers and packaging suppliers. A manufacturer always owns one linked storage location.';
 comment on column public.suppliers.linked_location_id is
-  'Auto-populated for manufacturers by sync_manufacturer_location(); NULL for packaging suppliers.';
+  'Database-managed: auto-populated for manufacturers, NULL for packaging suppliers, never caller-supplied.';
+
+-- Only manufacturers may have a factory location. Enforced for fresh installs
+-- and for databases that already ran an earlier revision of this migration.
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conrelid = 'public.suppliers'::regclass
+      and conname = 'suppliers_linked_location_requires_manufacturer'
+  ) then
+    alter table public.suppliers
+      add constraint suppliers_linked_location_requires_manufacturer
+      check (supplier_type = 'manufacturer' or linked_location_id is null);
+  end if;
+end
+$$;
 
 -- ----------------------------------------------------------------------------
 -- 4. public.packaging_materials
@@ -155,7 +172,45 @@ as $$
 declare
   v_new_location_id uuid;
 begin
-  -- INSERT and UPDATE: a manufacturer without a warehouse gets one.
+  -- ------------------------------------------------------------------------
+  -- INSERT
+  -- ------------------------------------------------------------------------
+  if tg_op = 'INSERT' then
+    if new.linked_location_id is not null then
+      raise exception 'linked_location_id is database-managed and cannot be supplied by caller'
+        using errcode = 'P0001';
+    end if;
+
+    -- Manufacturers always get a freshly created factory location.
+    if new.supplier_type = 'manufacturer' then
+      insert into public.storage_locations (name, location_type, is_active)
+      values (new.name, 'manufacturer', new.is_active)
+      returning id into v_new_location_id;
+
+      new.linked_location_id := v_new_location_id;
+    end if;
+
+    return new;
+  end if;
+
+  -- ------------------------------------------------------------------------
+  -- UPDATE
+  -- ------------------------------------------------------------------------
+  -- A factory link cannot simply be discarded when the supplier is downgraded.
+  if old.supplier_type = 'manufacturer' and new.supplier_type = 'packaging_supplier' then
+    raise exception 'Cannot change a manufacturer to a packaging_supplier because it has a linked factory location'
+      using errcode = 'P0001';
+  end if;
+
+  -- linked_location_id is owned by this trigger: callers may never set, change
+  -- or clear it. This check runs before the upgrade path below assigns a new
+  -- id, so the trigger's own assignment is not rejected.
+  if new.linked_location_id is distinct from old.linked_location_id then
+    raise exception 'linked_location_id is database-managed and cannot be modified or cleared'
+      using errcode = 'P0001';
+  end if;
+
+  -- packaging_supplier -> manufacturer: create and assign the factory location.
   if new.supplier_type = 'manufacturer' and new.linked_location_id is null then
     insert into public.storage_locations (name, location_type, is_active)
     values (new.name, 'manufacturer', new.is_active)
@@ -164,19 +219,18 @@ begin
     new.linked_location_id := v_new_location_id;
   end if;
 
-  -- UPDATE only: mirror renames / deactivations onto the linked warehouse.
-  if tg_op = 'UPDATE' then
-    if new.linked_location_id is not null
-       and (
-         new.name is distinct from old.name
-         or new.is_active is distinct from old.is_active
-       )
-    then
-      update public.storage_locations
-      set name      = new.name,
-          is_active = new.is_active
-      where id = new.linked_location_id;
-    end if;
+  -- Mirror renames / deactivations onto the linked warehouse (manufacturers only).
+  if new.supplier_type = 'manufacturer'
+     and new.linked_location_id is not null
+     and (
+       new.name is distinct from old.name
+       or new.is_active is distinct from old.is_active
+     )
+  then
+    update public.storage_locations
+    set name      = new.name,
+        is_active = new.is_active
+    where id = new.linked_location_id;
   end if;
 
   return new;
@@ -184,7 +238,7 @@ end;
 $$;
 
 comment on function public.sync_manufacturer_location() is
-  'Creates a manufacturer storage location on insert, and mirrors supplier name/is_active onto it on update.';
+  'Owns suppliers.linked_location_id: auto-creates a factory location for manufacturers, rejects caller-supplied/changed links, and blocks manufacturer -> packaging_supplier downgrades.';
 
 drop trigger if exists suppliers_sync_manufacturer_location on public.suppliers;
 create trigger suppliers_sync_manufacturer_location
