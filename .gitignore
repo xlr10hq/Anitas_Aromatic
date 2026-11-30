@@ -1,0 +1,17 @@
+node_modules
+.next
+next-env.d.ts
+/dist/
+.vinext/
+.cloudflare/
+*.tsbuildinfo
+
+# Local env files (never commit real keys)
+.env
+.env.local
+.env.*.local
+.env.production
+.env.production.*
+
+# Templates are safe to commit
+!.env.local.example
