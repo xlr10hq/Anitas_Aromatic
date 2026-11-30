@@ -1,5 +1,232 @@
 @import "tailwindcss";
 
-body {
-  margin: 0;
+/*
+ * Anita's Aromatics — BoardUI monochrome enterprise theme.
+ *
+ * Every colour is a semantic token. The `.dark` class on <html> swaps the token
+ * values in one step, so components never need a `dark:` colour override and
+ * there are no hard-coded hex values in component files.
+ */
+
+/* Class-based dark mode so the theme switcher (not the OS alone) decides. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --canvas: #fafafa;
+  --sidebar: #f4f4f5;
+  --surface: #ffffff;
+  --elevated: #ffffff;
+
+  /* Lines */
+  --hairline: #e4e4e7;
+
+  /* Type */
+  --ink: #09090b;
+  --muted: #71717a;
+
+  /* Primary action */
+  --action: #18181b;
+  --action-ink: #ffffff;
+  --action-hover: #27272a;
+
+  /* Overlays */
+  --scrim: rgb(9 9 11 / 0.32);
+  --panel-shadow: 0 32px 80px -32px rgb(9 9 11 / 0.35);
+
+  /* Operational status — used for status signals only */
+  --status-healthy: #10b981;
+  --status-healthy-soft: rgb(16 185 129 / 0.1);
+  --status-healthy-line: rgb(16 185 129 / 0.35);
+  --status-warning: #f59e0b;
+  --status-warning-soft: rgb(245 158 11 / 0.12);
+  --status-warning-line: rgb(245 158 11 / 0.35);
+  --status-critical: #ef4444;
+  --status-critical-soft: rgb(239 68 68 / 0.1);
+  --status-critical-line: rgb(239 68 68 / 0.35);
 }
+
+.dark {
+  color-scheme: dark;
+
+  --canvas: #0e0e10;
+  --sidebar: #141416;
+  --surface: #18181b;
+  --elevated: #222226;
+
+  --hairline: #27272a;
+
+  --ink: #fafafa;
+  --muted: #8e8e93;
+
+  --action: #fafafa;
+  --action-ink: #09090b;
+  --action-hover: #e4e4e7;
+
+  --scrim: rgb(0 0 0 / 0.6);
+  --panel-shadow: 0 32px 80px -32px rgb(0 0 0 / 0.8);
+
+  --status-healthy: #10b981;
+  --status-healthy-soft: rgb(16 185 129 / 0.16);
+  --status-healthy-line: rgb(16 185 129 / 0.4);
+  --status-warning: #f59e0b;
+  --status-warning-soft: rgb(245 158 11 / 0.18);
+  --status-warning-line: rgb(245 158 11 / 0.4);
+  --status-critical: #ef4444;
+  --status-critical-soft: rgb(239 68 68 / 0.16);
+  --status-critical-line: rgb(239 68 68 / 0.4);
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-sidebar: var(--sidebar);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-hairline: var(--hairline);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-action: var(--action);
+  --color-action-ink: var(--action-ink);
+  --color-action-hover: var(--action-hover);
+  --color-scrim: var(--scrim);
+  --color-status-healthy: var(--status-healthy);
+  --color-status-healthy-soft: var(--status-healthy-soft);
+  --color-status-healthy-line: var(--status-healthy-line);
+  --color-status-warning: var(--status-warning);
+  --color-status-warning-soft: var(--status-warning-soft);
+  --color-status-warning-line: var(--status-warning-line);
+  --color-status-critical: var(--status-critical);
+  --color-status-critical-soft: var(--status-critical-soft);
+  --color-status-critical-line: var(--status-critical-line);
+
+  --radius-card: 12px;
+  --radius-control: 8px;
+
+  --font-sans: "Inter", "Geist Sans", "Geist", ui-sans-serif, system-ui,
+    -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  --shadow-drawer: var(--panel-shadow);
+}
+
+@layer base {
+  * {
+    border-color: var(--hairline);
+  }
+
+  html {
+    height: 100%;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    min-height: 100%;
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-synthesis-weight: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklab, var(--ink) 16%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in oklab, var(--ink) 28%, transparent);
+    outline-offset: 2px;
+  }
+}
+
+/* Global numeric utility: stock counts, batch quantities and ₹ values. */
+@utility tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* ₹ symbol never gets tabular spacing but its digits always do. */
+@utility inr {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.animate-overlay-in {
+  animation: overlay-in 140ms ease-out both;
+}
+
+.animate-drawer-in {
+  animation: drawer-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.animate-pop-in {
+  animation: pop-in 120ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-overlay-in,
+  .animate-drawer-in,
+  .animate-pop-in {
+    animation: none;
+  }
+}
+
+/* Mobile rail: off-canvas below lg, pinned above it. Logical so RTL mirrors. */
+.sidebar-panel {
+  transform: translateX(-100%);
+  transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+[dir="rtl"] .sidebar-panel {
+  transform: translateX(100%);
+}
+
+.sidebar-panel[data-open="true"] {
+  transform: translateX(0);
+}
+
+@media (min-width: 64rem) {
+  .sidebar-panel {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-panel {
+    transition: none;
+  }
+}
+
