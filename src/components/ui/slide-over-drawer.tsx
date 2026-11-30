@@ -1,0 +1,176 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
+
+import { cx } from "@/lib/cx";
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+export type DrawerSize = "md" | "lg";
+
+export interface SlideOverDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  description?: string;
+  eyebrow?: string;
+  size?: DrawerSize;
+  children: ReactNode;
+  footer?: ReactNode;
+}
+
+const SIZES: Record<DrawerSize, string> = {
+  md: "max-w-[500px]",
+  lg: "max-w-[720px]",
+};
+
+/**
+ * Right-anchored BoardUI slide-over: 500px (md) / 720px (lg), blurred scrim,
+ * sticky header + footer, Escape close and a contained tab loop.
+ */
+export function SlideOverDrawer({
+  open,
+  onClose,
+  title,
+  description,
+  eyebrow,
+  size = "md",
+  children,
+  footer,
+}: SlideOverDrawerProps) {
+  const [mounted, setMounted] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const { overflow, paddingInlineEnd } = document.body.style;
+    const scrollbarGap = window.innerWidth - document.documentElement.clientWidth;
+
+    document.body.style.overflow = "hidden";
+    if (scrollbarGap > 0) {
+      document.body.style.paddingInlineEnd = `${scrollbarGap}px`;
+    }
+
+    const panel = panelRef.current;
+    const firstFocusable = panel?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+    (firstFocusable ?? panel)?.focus();
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+        return;
+      }
+
+      if (event.key !== "Tab" || !panel) {
+        return;
+      }
+
+      const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+
+      if (event.shiftKey && (active === first || active === panel)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = overflow;
+      document.body.style.paddingInlineEnd = paddingInlineEnd;
+      previouslyFocused?.focus();
+    };
+  }, [open, onClose]);
+
+  if (!mounted || !open) {
+    return null;
+  }
+
+  return createPortal(
+    <div className="fixed inset-0 z-50">
+      <div
+        aria-hidden="true"
+        className="animate-overlay-in absolute inset-0 bg-scrim backdrop-blur-sm"
+        onMouseDown={onClose}
+      />
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={description ? descriptionId : undefined}
+        tabIndex={-1}
+        className={cx(
+          "animate-drawer-in absolute inset-y-0 end-0 flex w-full flex-col border-s border-hairline bg-surface shadow-drawer outline-none",
+          SIZES[size],
+        )}
+      >
+        <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-hairline bg-surface px-6 py-4">
+          <div className="min-w-0 space-y-1">
+            {eyebrow ? (
+              <p className="text-[11px] font-medium uppercase tracking-wider text-muted">{eyebrow}</p>
+            ) : null}
+            <h2 id={titleId} className="text-base font-semibold text-ink">
+              {title}
+            </h2>
+            {description ? (
+              <p id={descriptionId} className="text-xs leading-5 text-muted">
+                {description}
+              </p>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close panel"
+            className="-me-2 grid size-8 shrink-0 place-items-center rounded-control text-muted transition-colors hover:bg-elevated hover:text-ink"
+          >
+            <X aria-hidden="true" className="size-4" />
+          </button>
+        </header>
+
+        <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
+
+        {footer ? (
+          <footer className="sticky bottom-0 z-10 flex items-center justify-end gap-2 border-t border-hairline bg-surface px-6 py-4">
+            {footer}
+          </footer>
+        ) : null}
+      </div>
+    </div>,
+    document.body,
+  );
+}
