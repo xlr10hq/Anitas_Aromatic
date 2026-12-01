@@ -7,7 +7,7 @@ Custom ERP, multi-location stock ledger, procurement, and B2B CRM system for **A
 * **Framework:** Next.js (App Router, React Server Components, Server Actions)
 * **Hosting & Runtime (`vinext` on Cloudflare Workers):** Keep all server code `workerd`/edge-compatible (never use Node-only APIs like `fs` or `path`). Run all Purchase Order PDF generation and `.xlsx` Excel parsing strictly client-side in the browser so Worker requests stay well under the 10ms Free-tier CPU limit.
 * **Database & Auth:** Supabase (PostgreSQL, Row Level Security, Storage)
-* **UI & Styling:** BoardUI (React + Tailwind CSS v4) + Lucide Icons
+* **UI & Styling:** BoardUI (React + Tailwind CSS v4) + Solar Icons (`@solar-icons/react`)
 * **Validation & Types:** TypeScript (strict mode) + Zod schemas
 * **Currency & Locale:** Indian Rupees (`₹` / INR), GSTIN fields, DD MMM YYYY dates
 
@@ -64,37 +64,9 @@ Organize server logic by domain under `src/modules/`:
 * **B2B 30-Day Reorder Tracker:** On dispatch, update `last_order_date` and `next_reorder_due_date` (`+ reorder_cycle_days`, default 30) strictly for B2B buyers (`Distributor`, `Wholesale Retailer`). Exclude `Direct-to-Consumer` buyers.
 * **Phase 2 Rupyz Readiness:** Keep `rupyz_product_id`, `rupyz_customer_id`, and `rupyz_order_id` columns intact in master/order tables, but do not build Rupyz UI/importers until Sprint 10.
 
-## 5. UI & Design System (BoardUI — Light & Dark Mode)
+## 5. UI & Design System
 
-Minimalist monochrome enterprise aesthetic: 95% neutral surfaces, reserving color strictly for operational status signals.
-
-### Theme Tokens (`globals.css`)
-
-| Token | Light Mode | Dark Mode | Usage |
-| :--- | :--- | :--- | :--- |
-| App Canvas | `#FAFAFA` | `#0E0E10` | Main page background |
-| Sidebar Surface | `#F4F4F5` | `#141416` | Left navigation rail |
-| Card / Drawer Surface | `#FFFFFF` | `#18181B` | Cards, tables, slide-over drawers |
-| Elevated / Active | `#FFFFFF` | `#222226` | Active nav pill, hover states |
-| Hairline Borders | `1px solid #E4E4E7` | `1px solid #27272A` | All cards, tables, inputs |
-| Primary Text | `#09090B` | `#FAFAFA` | Headings, KPIs, labels |
-| Muted Text | `#71717A` | `#8E8E93` | Icons, table headers, subtitles |
-| Primary Action Button | `#18181B` (`#FFF` text) | `#FAFAFA` (`#09090B` text) | Submit / primary CTA |
-
-### Semantic Status Colors (Status Signals Only)
-
-* **Emerald (`#10B981`):** Healthy stock, settled claims, fully received GRNs
-* **Amber (`#F59E0B`):** Low stock, batches expiring within 60 days, B2B reorders due within 7 days
-* **Red (`#EF4444`):** Out of stock, factory packaging shortage, overdue B2B reorders
-
-### Geometry, Typography & Layout Standards
-
-* **Radius:** `12px` for cards/drawers, `8px` for buttons/inputs.
-* **Typography:** `Inter` or `Geist Sans`. Always apply `tabular-nums` on all stock counts, batch quantities, and `₹` currency values.
-* **Core Layout Patterns:**
-  1. **Persistent 6-Item Left Sidebar:** Dashboard, Inventory, Buying & POs, Orders, Distributors & B2B, Masters + global `Search [/]` bar + `Quick Receive (Log New GRN)` footer button.
-  2. **Segmented Data Tables:** Location/type tabs, sticky headers, searchable filters, status pills.
-  3. **Slide-Over Drawers:** Right-anchored forms for creating/editing records and logging GRNs (include live stock/packaging deduction previews before confirmation).
+* **UI Design System (`DESIGN.md`):** Before creating or editing any file in `src/app/` or `src/components/`, read `DESIGN.md` first.
 
 ## 6. Agent Working Guidelines
 
