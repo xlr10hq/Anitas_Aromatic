@@ -1,5 +1,96 @@
 @import "tailwindcss";
 
-body {
-  margin: 0;
+/*
+ * Dark mode is class-driven (`.dark` on <html>) so the account switcher's
+ * theme toggle can flip it without a page reload.
+ */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * ---------------------------------------------------------------------------
+ * Semantic color tokens — see DESIGN.md §1.
+ * Values are LOCKED until the Sprint 9 visual overhaul. Never hardcode hex
+ * colors in components; consume these tokens through the `@theme` mappings
+ * below (bg-canvas, text-ink, border-hairline, ...).
+ * ---------------------------------------------------------------------------
+ */
+:root {
+  --app-canvas: #fafafa;
+  --app-sidebar: #f4f4f5;
+  --app-surface: #ffffff;
+  --app-elevated: #ffffff;
+  --app-hairline: #e4e4e7;
+  --app-ink: #09090b;
+  --app-muted: #71717a;
+  --app-action: #18181b;
+  --app-action-foreground: #ffffff;
+
+  --status-healthy: #10b981;
+  --status-warning: #f59e0b;
+  --status-critical: #ef4444;
+}
+
+.dark {
+  --app-canvas: #0e0e10;
+  --app-sidebar: #141416;
+  --app-surface: #18181b;
+  --app-elevated: #222226;
+  --app-hairline: #27272a;
+  --app-ink: #fafafa;
+  --app-muted: #8e8e93;
+  --app-action: #fafafa;
+  --app-action-foreground: #09090b;
+
+  --status-healthy: #10b981;
+  --status-warning: #f59e0b;
+  --status-critical: #ef4444;
+}
+
+@theme inline {
+  /* Typography — Plus Jakarta Sans is injected by next/font as a CSS var. */
+  --font-sans: var(--font-plus-jakarta-sans), ui-sans-serif, system-ui, sans-serif;
+  --default-font-family: var(--font-sans);
+
+  /* Semantic surfaces, text, borders and actions. */
+  --color-canvas: var(--app-canvas);
+  --color-sidebar: var(--app-sidebar);
+  --color-surface: var(--app-surface);
+  --color-elevated: var(--app-elevated);
+  --color-hairline: var(--app-hairline);
+  --color-ink: var(--app-ink);
+  --color-muted: var(--app-muted);
+  --color-action: var(--app-action);
+  --color-action-foreground: var(--app-action-foreground);
+
+  /* Operational status signals only. */
+  --color-status-healthy: var(--status-healthy);
+  --color-status-warning: var(--status-warning);
+  --color-status-critical: var(--status-critical);
+
+  /* DESIGN.md §4 — minimal hierarchical corner radii. */
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 6px;
+  --radius-2xl: 8px;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  /* Numeric columns must align vertically (DESIGN.md §2). */
+  [data-numeric],
+  table td,
+  table th {
+    font-variant-numeric: tabular-nums;
+  }
 }
