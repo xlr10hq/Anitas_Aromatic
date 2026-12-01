@@ -1,8 +1,10 @@
 import { z, type ZodError } from "zod";
 
 import {
+  buyerTypeSchema,
   kitPackingModeSchema,
   locationTypeSchema,
+  offerTypeSchema,
   packagingCategorySchema,
   productTypeSchema,
   supplierTypeSchema,
@@ -270,6 +272,201 @@ export type CreateProductInput = ProductInput & {
   packaging_links?: PackagingLinkInput[];
   kit_components?: KitComponentInput[];
 };
+
+// ---------------------------------------------------------------------------
+// Buyers
+// ---------------------------------------------------------------------------
+export const createBuyerSchema = z
+  .object({
+    company_name: requiredText(200),
+    buyer_type: buyerTypeSchema,
+    gstin: optionalGstin,
+    base_discount_pct: z.number().min(0, "Discount cannot be negative").max(100, "Discount cannot exceed 100").optional(),
+    payment_terms: optionalText(100),
+    area_beat: optionalText(100),
+    city: optionalText(100),
+    state: optionalText(100),
+    contact_person: optionalText(200),
+    phone: optionalText(30),
+    email: optionalEmail,
+    is_active: z.boolean().optional(),
+  })
+  .strict();
+
+export const updateBuyerSchema = createBuyerSchema.partial();
+
+export const buyerFilterSchema = z.object({
+  buyer_type: buyerTypeSchema.optional(),
+  is_active: z.boolean().optional(),
+  area_beat: z.string().trim().max(100).optional(),
+  search: z.string().trim().max(200).optional(),
+});
+
+export type BuyerInput = z.input<typeof createBuyerSchema>;
+export type BuyerUpdateInput = z.input<typeof updateBuyerSchema>;
+export type BuyerFilter = z.infer<typeof buyerFilterSchema>;
+
+// ---------------------------------------------------------------------------
+// Offers
+// ---------------------------------------------------------------------------
+const optionalDate = z
+  .string()
+  .trim()
+  .refine((value) => value === "" || /^\d{4}-\d{2}-\d{2}$/.test(value), "Use YYYY-MM-DD")
+  .transform((value) => (value === "" ? null : value))
+  .nullable()
+  .optional();
+
+const offerFieldsSchema = z
+  .object({
+    title: requiredText(200),
+    offer_type: offerTypeSchema,
+    applicable_product_id: uuidSchema.nullable().optional(),
+    applicable_buyer_type: buyerTypeSchema.nullable().optional(),
+    buy_quantity: z.number().int("Buy quantity must be a whole number").positive("Buy quantity must be greater than zero").nullable().optional(),
+    get_free_quantity: z.number().int("Free quantity must be a whole number").min(0, "Free quantity cannot be negative").optional(),
+    extra_discount_pct: z.number().min(0, "Discount cannot be negative").max(100, "Discount cannot exceed 100").optional(),
+    valid_from: optionalDate,
+    valid_to: optionalDate,
+    is_active: z.boolean().optional(),
+  })
+  .strict();
+
+export const createOfferSchema = offerFieldsSchema.superRefine((value, ctx) => {
+  if (value.offer_type === "buy_x_get_y") {
+    if (value.buy_quantity == null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["buy_quantity"],
+        message: "Buy quantity is required for buy-x-get-y offers.",
+      });
+    }
+
+    if ((value.get_free_quantity ?? 0) <= 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["get_free_quantity"],
+        message: "Free quantity must be greater than zero for buy-x-get-y offers.",
+      });
+    }
+
+    if ((value.extra_discount_pct ?? 0) !== 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["extra_discount_pct"],
+        message: "Buy-x-get-y offers cannot also carry an extra discount.",
+      });
+    }
+  } else {
+    if ((value.extra_discount_pct ?? 0) <= 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["extra_discount_pct"],
+        message: "Extra discount must be greater than zero.",
+      });
+    }
+
+    if (value.buy_quantity != null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["buy_quantity"],
+        message: "Extra-discount offers cannot carry a buy quantity.",
+      });
+    }
+
+    if ((value.get_free_quantity ?? 0) !== 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["get_free_quantity"],
+        message: "Extra-discount offers cannot carry a free quantity.",
+      });
+    }
+  }
+
+  if (value.valid_from && value.valid_to && value.valid_to < value.valid_from) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["valid_to"],
+      message: "valid_to must be on or after valid_from.",
+    });
+  }
+});
+
+export const updateOfferSchema = offerFieldsSchema.partial().superRefine((value, ctx) => {
+  // Partial updates: only reject explicitly conflicting values. Omitted fields
+  // are left untouched; PostgreSQL enforces the final combination atomically.
+  if (value.offer_type === "buy_x_get_y") {
+    if (value.buy_quantity === null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["buy_quantity"],
+        message: "Buy-x-get-y offers require a buy quantity.",
+      });
+    }
+
+    if (value.get_free_quantity !== undefined && value.get_free_quantity <= 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["get_free_quantity"],
+        message: "Free quantity must be greater than zero for buy-x-get-y offers.",
+      });
+    }
+
+    if (value.extra_discount_pct !== undefined && value.extra_discount_pct > 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["extra_discount_pct"],
+        message: "Buy-x-get-y offers cannot also carry an extra discount.",
+      });
+    }
+  }
+
+  if (value.offer_type === "extra_discount") {
+    if (value.buy_quantity !== undefined && value.buy_quantity !== null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["buy_quantity"],
+        message: "Extra-discount offers cannot carry a buy quantity.",
+      });
+    }
+
+    if (value.get_free_quantity !== undefined && value.get_free_quantity > 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["get_free_quantity"],
+        message: "Extra-discount offers cannot carry a free quantity.",
+      });
+    }
+
+    if (value.extra_discount_pct !== undefined && value.extra_discount_pct <= 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["extra_discount_pct"],
+        message: "Extra discount must be greater than zero.",
+      });
+    }
+  }
+
+  if (value.valid_from && value.valid_to && value.valid_to < value.valid_from) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["valid_to"],
+      message: "valid_to must be on or after valid_from.",
+    });
+  }
+});
+
+export const offerFilterSchema = z.object({
+  offer_type: offerTypeSchema.optional(),
+  is_active: z.boolean().optional(),
+  applicable_product_id: uuidSchema.optional(),
+  applicable_buyer_type: buyerTypeSchema.optional(),
+  search: z.string().trim().max(200).optional(),
+});
+
+export type OfferInput = z.input<typeof createOfferSchema>;
+export type OfferUpdateInput = z.input<typeof updateOfferSchema>;
+export type OfferFilter = z.infer<typeof offerFilterSchema>;
 
 // ---------------------------------------------------------------------------
 // Helpers

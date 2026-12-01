@@ -37,6 +37,8 @@ export const PACKAGING_CATEGORIES = [
 ] as const;
 export const PRODUCT_TYPES = ["single_product", "kit_only_item", "combo_kit"] as const;
 export const KIT_PACKING_MODES = ["pre_packed", "pack_on_order"] as const;
+export const BUYER_TYPES = ["distributor", "wholesale_retailer", "salon", "d2c"] as const;
+export const OFFER_TYPES = ["buy_x_get_y", "extra_discount"] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];
 export type LocationType = (typeof LOCATION_TYPES)[number];
@@ -46,6 +48,8 @@ export type SupplierType = (typeof SUPPLIER_TYPES)[number];
 export type PackagingCategory = (typeof PACKAGING_CATEGORIES)[number];
 export type ProductType = (typeof PRODUCT_TYPES)[number];
 export type KitPackingMode = (typeof KIT_PACKING_MODES)[number];
+export type BuyerType = (typeof BUYER_TYPES)[number];
+export type OfferType = (typeof OFFER_TYPES)[number];
 
 // ---------------------------------------------------------------------------
 // Row / Insert / Update types
@@ -227,6 +231,86 @@ export type KitComponentInsert = {
 };
 
 export type KitComponentUpdate = Partial<KitComponentInsert>;
+
+export type BuyerRow = {
+  id: string;
+  rupyz_customer_id: string | null;
+  company_name: string;
+  buyer_type: BuyerType;
+  gstin: string | null;
+  base_discount_pct: number;
+  payment_terms: string | null;
+  area_beat: string | null;
+  city: string | null;
+  state: string | null;
+  contact_person: string | null;
+  phone: string | null;
+  email: string | null;
+  linked_location_id: string | null;
+  last_order_date: string | null;
+  next_reorder_due_date: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type BuyerInsert = {
+  id?: string;
+  rupyz_customer_id?: string | null;
+  company_name: string;
+  buyer_type: BuyerType;
+  gstin?: string | null;
+  base_discount_pct?: number;
+  payment_terms?: string | null;
+  area_beat?: string | null;
+  city?: string | null;
+  state?: string | null;
+  contact_person?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  linked_location_id?: string | null;
+  last_order_date?: string | null;
+  next_reorder_due_date?: string | null;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type BuyerUpdate = Partial<BuyerInsert>;
+
+export type OfferRow = {
+  id: string;
+  title: string;
+  offer_type: OfferType;
+  applicable_product_id: string | null;
+  applicable_buyer_type: BuyerType | null;
+  buy_quantity: number | null;
+  get_free_quantity: number;
+  extra_discount_pct: number;
+  valid_from: string | null;
+  valid_to: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type OfferInsert = {
+  id?: string;
+  title: string;
+  offer_type: OfferType;
+  applicable_product_id?: string | null;
+  applicable_buyer_type?: BuyerType | null;
+  buy_quantity?: number | null;
+  get_free_quantity?: number;
+  extra_discount_pct?: number;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type OfferUpdate = Partial<OfferInsert>;
 
 export type BatchRow = {
   id: string;
@@ -428,6 +512,34 @@ export type Database = {
           },
         ];
       };
+      buyers: {
+        Row: BuyerRow;
+        Insert: BuyerInsert;
+        Update: BuyerUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "buyers_linked_location_id_fkey";
+            columns: ["linked_location_id"];
+            isOneToOne: true;
+            referencedRelation: "storage_locations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      offers: {
+        Row: OfferRow;
+        Insert: OfferInsert;
+        Update: OfferUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "offers_applicable_product_id_fkey";
+            columns: ["applicable_product_id"];
+            isOneToOne: false;
+            referencedRelation: "products";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       batches: {
         Row: BatchRow;
         Insert: BatchInsert;
@@ -498,6 +610,20 @@ export type Database = {
         };
         Returns: ProductRow;
       };
+      initialize_opening_stock: {
+        Args: {
+          p_location_id: string;
+          p_item_type: ItemType;
+          p_item_id: string;
+          p_quantity: number;
+          p_batch_number?: string | null;
+          p_manufacture_date?: string | null;
+          p_expiry_date?: string | null;
+          p_batch_mrp?: number | null;
+          p_notes?: string | null;
+        };
+        Returns: { stock_movement_id: string; batch_id: string | null };
+      };
     };
     Enums: {
       user_role: UserRole;
@@ -508,6 +634,8 @@ export type Database = {
       packaging_category: PackagingCategory;
       product_type: ProductType;
       kit_packing_mode: KitPackingMode;
+      buyer_type: BuyerType;
+      offer_type: OfferType;
     };
     CompositeTypes: {
       [_ in never]: never;
@@ -530,6 +658,8 @@ export const supplierTypeSchema = z.enum(SUPPLIER_TYPES);
 export const packagingCategorySchema = z.enum(PACKAGING_CATEGORIES);
 export const productTypeSchema = z.enum(PRODUCT_TYPES);
 export const kitPackingModeSchema = z.enum(KIT_PACKING_MODES);
+export const buyerTypeSchema = z.enum(BUYER_TYPES);
+export const offerTypeSchema = z.enum(OFFER_TYPES);
 
 export const uuidSchema = z.uuid("Must be a valid UUID");
 

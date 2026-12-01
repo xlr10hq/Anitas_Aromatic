@@ -6,7 +6,9 @@
  * Client Component bundle.
  */
 import type {
+  BuyerType,
   KitPackingMode,
+  OfferType,
   PackagingCategory,
   ProductType,
   SupplierType,
@@ -85,4 +87,45 @@ export type ProductKitComponentItem = {
 export type ProductDetail = ProductListItem & {
   packaging_links: ProductPackagingLinkItem[];
   kit_components: ProductKitComponentItem[];
+};
+
+export type BuyerListItem = {
+  id: string;
+  rupyz_customer_id: string | null;
+  company_name: string;
+  buyer_type: BuyerType;
+  gstin: string | null;
+  base_discount_pct: number;
+  payment_terms: string | null;
+  area_beat: string | null;
+  city: string | null;
+  state: string | null;
+  contact_person: string | null;
+  phone: string | null;
+  email: string | null;
+  linked_location_id: string | null;
+  linked_location_name: string | null;
+  last_order_date: string | null;
+  next_reorder_due_date: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type OfferListItem = {
+  id: string;
+  title: string;
+  offer_type: OfferType;
+  applicable_product_id: string | null;
+  applicable_product_name: string | null;
+  applicable_product_sku: string | null;
+  applicable_buyer_type: BuyerType | null;
+  buy_quantity: number | null;
+  get_free_quantity: number;
+  extra_discount_pct: number;
+  valid_from: string | null;
+  valid_to: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
 };
