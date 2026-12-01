@@ -149,6 +149,8 @@ begin
       end if;
     end if;
 
+    perform pg_advisory_xact_lock(hashtext('public.users:active_admin_guard'));
+
     select count(*)
     into v_other_admins
     from public.users
@@ -180,7 +182,207 @@ create trigger users_protect_last_admin
   execute function public.protect_last_active_admin();
 
 -- ----------------------------------------------------------------------------
--- 7. Hardening — validate the item before moving stock
+-- 7. Hardening — never strand stock history by deleting a master row
+-- ----------------------------------------------------------------------------
+create or replace function public.prevent_delete_product_with_stock()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if exists (
+       select 1
+       from public.stock_balances
+       where item_type = 'product'
+         and item_id = old.id
+     )
+     or exists (
+       select 1
+       from public.stock_movements
+       where item_type = 'product'
+         and item_id = old.id
+     )
+  then
+    raise exception 'Cannot delete product with existing stock balances or movement history; deactivate it with is_active = false instead'
+      using errcode = 'P0001';
+  end if;
+
+  return old;
+end;
+$$;
+
+comment on function public.prevent_delete_product_with_stock() is
+  'Blocks deleting a product that appears in stock_balances or stock_movements.';
+
+drop trigger if exists products_prevent_delete_with_stock on public.products;
+create trigger products_prevent_delete_with_stock
+  before delete on public.products
+  for each row
+  execute function public.prevent_delete_product_with_stock();
+
+create or replace function public.prevent_delete_packaging_with_stock()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if exists (
+       select 1
+       from public.stock_balances
+       where item_type = 'packaging'
+         and item_id = old.id
+     )
+     or exists (
+       select 1
+       from public.stock_movements
+       where item_type = 'packaging'
+         and item_id = old.id
+     )
+  then
+    raise exception 'Cannot delete packaging material with existing stock balances or movement history; deactivate it with is_active = false instead'
+      using errcode = 'P0001';
+  end if;
+
+  return old;
+end;
+$$;
+
+comment on function public.prevent_delete_packaging_with_stock() is
+  'Blocks deleting a packaging material that appears in stock_balances or stock_movements.';
+
+drop trigger if exists packaging_materials_prevent_delete_with_stock on public.packaging_materials;
+create trigger packaging_materials_prevent_delete_with_stock
+  before delete on public.packaging_materials
+  for each row
+  execute function public.prevent_delete_packaging_with_stock();
+
+-- ----------------------------------------------------------------------------
+-- 8. Atomic product creation with initial BOM / kit components
+-- ----------------------------------------------------------------------------
+create or replace function public.create_product_with_links(
+  p_sku_code                text,
+  p_name                    text,
+  p_default_mrp             numeric,
+  p_product_type            public.product_type default 'single_product',
+  p_is_sold_separately      boolean default true,
+  p_kit_packing_mode        public.kit_packing_mode default null,
+  p_reorder_point           integer default 0,
+  p_default_manufacturer_id uuid default null,
+  p_rupyz_product_id        text default null,
+  p_is_active               boolean default true,
+  p_packaging_links         jsonb default '[]'::jsonb,
+  p_kit_components          jsonb default '[]'::jsonb
+)
+returns public.products
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_role    public.user_role := public.get_my_role();
+  v_product public.products;
+begin
+  if v_role is distinct from 'admin' then
+    raise exception 'Only admins can create products' using errcode = '42501';
+  end if;
+
+  if p_packaging_links is null or jsonb_typeof(p_packaging_links) <> 'array' then
+    raise exception 'p_packaging_links must be a JSON array' using errcode = '22023';
+  end if;
+
+  if p_kit_components is null or jsonb_typeof(p_kit_components) <> 'array' then
+    raise exception 'p_kit_components must be a JSON array' using errcode = '22023';
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_array_elements(p_packaging_links) as element
+    where element ->> 'packaging_material_id' is null
+       or element ->> 'qty_per_unit' is null
+  ) then
+    raise exception 'Each packaging link requires packaging_material_id and qty_per_unit'
+      using errcode = '22023';
+  end if;
+
+  if exists (
+    select 1
+    from jsonb_array_elements(p_kit_components) as element
+    where element ->> 'component_product_id' is null
+       or element ->> 'qty_per_kit' is null
+  ) then
+    raise exception 'Each kit component requires component_product_id and qty_per_kit'
+      using errcode = '22023';
+  end if;
+
+  -- One statement: the product row, its packaging links and its kit components
+  -- are inserted in a single transaction. Any failure rolls everything back.
+  insert into public.products (
+    sku_code,
+    rupyz_product_id,
+    name,
+    product_type,
+    is_sold_separately,
+    kit_packing_mode,
+    default_mrp,
+    reorder_point,
+    default_manufacturer_id,
+    is_active
+  )
+  values (
+    p_sku_code,
+    p_rupyz_product_id,
+    p_name,
+    p_product_type,
+    p_is_sold_separately,
+    p_kit_packing_mode,
+    p_default_mrp,
+    p_reorder_point,
+    p_default_manufacturer_id,
+    p_is_active
+  )
+  returning * into v_product;
+
+  insert into public.product_packaging_links (product_id, packaging_material_id, qty_per_unit)
+  select v_product.id,
+         (element ->> 'packaging_material_id')::uuid,
+         (element ->> 'qty_per_unit')::integer
+  from jsonb_array_elements(p_packaging_links) as element;
+
+  insert into public.kit_components (kit_product_id, component_product_id, qty_per_kit)
+  select v_product.id,
+         (element ->> 'component_product_id')::uuid,
+         (element ->> 'qty_per_kit')::integer
+  from jsonb_array_elements(p_kit_components) as element;
+
+  return v_product;
+end;
+$$;
+
+comment on function public.create_product_with_links(
+  text, text, numeric, public.product_type, boolean, public.kit_packing_mode,
+  integer, uuid, text, boolean, jsonb, jsonb
+) is
+  'Atomically creates a product with its initial packaging BOM and kit components. Admin only.';
+
+revoke all on function public.create_product_with_links(
+  text, text, numeric, public.product_type, boolean, public.kit_packing_mode,
+  integer, uuid, text, boolean, jsonb, jsonb
+) from public;
+
+revoke all on function public.create_product_with_links(
+  text, text, numeric, public.product_type, boolean, public.kit_packing_mode,
+  integer, uuid, text, boolean, jsonb, jsonb
+) from anon;
+
+grant execute on function public.create_product_with_links(
+  text, text, numeric, public.product_type, boolean, public.kit_packing_mode,
+  integer, uuid, text, boolean, jsonb, jsonb
+) to authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 9. Hardening — validate the item before moving stock
 -- ----------------------------------------------------------------------------
 create or replace function public.exec_stock_movement(
   p_item_type       public.item_type,

@@ -4,7 +4,6 @@ import { createClient } from "@/lib/supabase/server";
 import {
   uuidSchema,
   type PackagingCategory,
-  type ProductInsert,
   type ProductType,
   type ProductUpdate,
 } from "@/types/database";
@@ -274,52 +273,29 @@ export async function createProduct(
   }
 
   const productType = parsed.data.product_type ?? "single_product";
-  const payload: ProductInsert = {
-    ...parsed.data,
-    product_type: productType,
-    is_sold_separately:
-      parsed.data.is_sold_separately ?? (productType === "kit_only_item" ? false : true),
-    kit_packing_mode:
-      productType === "combo_kit" ? parsed.data.kit_packing_mode ?? null : null,
-  };
 
-  const { data: created, error } = await supabase
-    .from("products")
-    .insert(payload)
-    .select("id")
-    .single();
+  const { data: created, error } = await supabase.rpc("create_product_with_links", {
+    p_sku_code: parsed.data.sku_code,
+    p_name: parsed.data.name,
+    p_default_mrp: parsed.data.default_mrp,
+    p_product_type: productType,
+    p_is_sold_separately:
+      parsed.data.is_sold_separately ?? (productType === "kit_only_item" ? false : true),
+    p_kit_packing_mode:
+      productType === "combo_kit" ? parsed.data.kit_packing_mode ?? null : null,
+    p_reorder_point: parsed.data.reorder_point ?? 0,
+    p_default_manufacturer_id: parsed.data.default_manufacturer_id ?? null,
+    p_rupyz_product_id: parsed.data.rupyz_product_id ?? null,
+    p_is_active: parsed.data.is_active ?? true,
+    p_packaging_links: linksParsed.data ?? [],
+    p_kit_components: componentsParsed.data ?? [],
+  });
 
   if (error || !created) {
     return {
       data: null,
       error: error ? mapProductWriteError(error.message) : "Could not create product.",
     };
-  }
-
-  // The product row exists; if either BOM write fails, remove it so a failed
-  // create never leaves a half-configured product behind.
-  if (packaging_links !== undefined) {
-    const { error: linksError } = await supabase.rpc("replace_product_packaging_links", {
-      p_product_id: created.id,
-      p_links: linksParsed.data ?? [],
-    });
-
-    if (linksError) {
-      await supabase.from("products").delete().eq("id", created.id);
-      return { data: null, error: mapProductWriteError(linksError.message) };
-    }
-  }
-
-  if (kit_components !== undefined) {
-    const { error: componentsError } = await supabase.rpc("replace_kit_components", {
-      p_kit_product_id: created.id,
-      p_components: componentsParsed.data ?? [],
-    });
-
-    if (componentsError) {
-      await supabase.from("products").delete().eq("id", created.id);
-      return { data: null, error: mapProductWriteError(componentsError.message) };
-    }
   }
 
   return fetchProductDetail(supabase, created.id);
@@ -345,16 +321,51 @@ export async function updateProduct(
     return { data: null, error: denied };
   }
 
+  const { data: existing, error: existingError } = await supabase
+    .from("products")
+    .select("id, product_type, kit_packing_mode")
+    .eq("id", idParsed.data)
+    .maybeSingle();
+
+  if (existingError) {
+    return { data: null, error: existingError.message };
+  }
+
+  if (!existing) {
+    return { data: null, error: "Product not found." };
+  }
+
+  const nextProductType = parsed.data.product_type ?? existing.product_type;
+  const nextKitPackingMode =
+    parsed.data.kit_packing_mode !== undefined
+      ? parsed.data.kit_packing_mode
+      : existing.kit_packing_mode;
+
+  if (nextProductType === "combo_kit" && nextKitPackingMode === null) {
+    return { data: null, error: "Combo kits require a kit packing mode." };
+  }
+
+  if (
+    parsed.data.kit_packing_mode !== undefined &&
+    parsed.data.kit_packing_mode !== null &&
+    nextProductType !== "combo_kit"
+  ) {
+    return { data: null, error: "Only combo kits may have a kit packing mode." };
+  }
+
+  if (nextProductType === "kit_only_item" && parsed.data.is_sold_separately === true) {
+    return { data: null, error: "Kit-only items cannot be sold separately." };
+  }
+
   const payload: ProductUpdate = { ...parsed.data };
 
-  if (payload.product_type) {
-    if (payload.product_type !== "combo_kit") {
-      payload.kit_packing_mode = null;
-    }
+  if (parsed.data.product_type !== undefined) {
+    payload.kit_packing_mode =
+      nextProductType === "combo_kit" ? nextKitPackingMode : null;
+  }
 
-    if (payload.product_type === "kit_only_item") {
-      payload.is_sold_separately = false;
-    }
+  if (nextProductType === "kit_only_item") {
+    payload.is_sold_separately = false;
   }
 
   const { data: updated, error } = await supabase

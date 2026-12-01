@@ -94,6 +94,7 @@ declare
   v_batch              uuid;
   v_count              integer;
   v_active_admins      integer;
+  v_new_product        public.products;
   v_balance            public.stock_balances;
 begin
   if public.get_my_role() is distinct from 'admin' then
@@ -489,6 +490,129 @@ begin
   end if;
 
   raise notice 'PASS 15: direct stock_balances UPDATE blocked (still 10)';
+
+  -- 9. Deletion is blocked once stock history exists; deactivate instead -----
+  begin
+    delete from public.products where id = v_single;
+
+    raise exception 'TEST FAILED: product with stock was deleted'
+      using errcode = '90068';
+  exception
+    when sqlstate 'P0001' then
+      if sqlerrm not ilike '%Cannot delete product with existing stock%' then
+        raise exception 'TEST FAILED: unexpected error: %', sqlerrm using errcode = '90069';
+      end if;
+      raise notice 'PASS 15a: product with stock cannot be deleted';
+  end;
+
+  update public.products set is_active = false where id = v_single;
+
+  if not found then
+    raise exception 'TEST FAILED: product with stock could not be deactivated';
+  end if;
+
+  update public.products set is_active = true where id = v_single;
+
+  raise notice 'PASS 15b: product with stock can be deactivated instead';
+
+  begin
+    delete from public.packaging_materials where id = v_material1;
+
+    raise exception 'TEST FAILED: packaging material with stock was deleted'
+      using errcode = '90070';
+  exception
+    when sqlstate 'P0001' then
+      if sqlerrm not ilike '%Cannot delete packaging material with existing stock%' then
+        raise exception 'TEST FAILED: unexpected error: %', sqlerrm using errcode = '90071';
+      end if;
+      raise notice 'PASS 15c: packaging material with stock cannot be deleted';
+  end;
+
+  -- 10. Atomic create_product_with_links -------------------------------------
+  begin
+    perform public.create_product_with_links(
+      p_sku_code        => 'S2-ATOMIC-BAD-MAT',
+      p_name            => 'S2 Atomic Bad Material',
+      p_default_mrp     => 100,
+      p_packaging_links => jsonb_build_array(
+        jsonb_build_object('packaging_material_id', gen_random_uuid(), 'qty_per_unit', 1)
+      )
+    );
+
+    raise exception 'TEST FAILED: invalid packaging material was accepted'
+      using errcode = '90072';
+  exception
+    when sqlstate '23503' then
+      if exists (select 1 from public.products where sku_code = 'S2-ATOMIC-BAD-MAT') then
+        raise exception 'TEST FAILED: failed create left an orphan product'
+          using errcode = '90073';
+      end if;
+      raise notice 'PASS 15d: invalid packaging link rolled back the whole create';
+  end;
+
+  begin
+    perform public.create_product_with_links(
+      p_sku_code         => 'S2-ATOMIC-BAD-KIT',
+      p_name             => 'S2 Atomic Bad Kit',
+      p_default_mrp      => 100,
+      p_product_type     => 'combo_kit',
+      p_kit_packing_mode => 'pre_packed',
+      p_kit_components   => jsonb_build_array(
+        jsonb_build_object('component_product_id', v_combo2, 'qty_per_kit', 1)
+      )
+    );
+
+    raise exception 'TEST FAILED: nested kit component was accepted'
+      using errcode = '90074';
+  exception
+    when sqlstate 'P0001' then
+      if sqlerrm not ilike '%nested kits are not allowed%' then
+        raise exception 'TEST FAILED: unexpected error: %', sqlerrm using errcode = '90075';
+      end if;
+
+      if exists (select 1 from public.products where sku_code = 'S2-ATOMIC-BAD-KIT') then
+        raise exception 'TEST FAILED: failed create left an orphan product'
+          using errcode = '90076';
+      end if;
+
+      raise notice 'PASS 15e: nested kit component rolled back the whole create';
+  end;
+
+  v_new_product := public.create_product_with_links(
+    p_sku_code         => 'S2-ATOMIC-OK',
+    p_name             => 'S2 Atomic OK',
+    p_default_mrp      => 250,
+    p_product_type     => 'combo_kit',
+    p_kit_packing_mode => 'pre_packed',
+    p_packaging_links  => jsonb_build_array(
+      jsonb_build_object('packaging_material_id', v_material2, 'qty_per_unit', 2)
+    ),
+    p_kit_components   => jsonb_build_array(
+      jsonb_build_object('component_product_id', v_single2, 'qty_per_kit', 1)
+    )
+  );
+
+  if v_new_product.id is null then
+    raise exception 'TEST FAILED: create_product_with_links returned no product';
+  end if;
+
+  select count(*) into v_count
+  from public.product_packaging_links
+  where product_id = v_new_product.id;
+
+  if v_count <> 1 then
+    raise exception 'TEST FAILED: atomic create wrote % packaging links', v_count;
+  end if;
+
+  select count(*) into v_count
+  from public.kit_components
+  where kit_product_id = v_new_product.id;
+
+  if v_count <> 1 then
+    raise exception 'TEST FAILED: atomic create wrote % kit components', v_count;
+  end if;
+
+  raise notice 'PASS 15f: create_product_with_links created product + BOM + kit atomically';
 end
 $$;
 

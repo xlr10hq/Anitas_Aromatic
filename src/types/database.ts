@@ -481,6 +481,23 @@ export type Database = {
         };
         Returns: number;
       };
+      create_product_with_links: {
+        Args: {
+          p_sku_code: string;
+          p_name: string;
+          p_default_mrp: number;
+          p_product_type?: ProductType;
+          p_is_sold_separately?: boolean;
+          p_kit_packing_mode?: KitPackingMode | null;
+          p_reorder_point?: number;
+          p_default_manufacturer_id?: string | null;
+          p_rupyz_product_id?: string | null;
+          p_is_active?: boolean;
+          p_packaging_links?: Array<{ packaging_material_id: string; qty_per_unit: number }>;
+          p_kit_components?: Array<{ component_product_id: string; qty_per_kit: number }>;
+        };
+        Returns: ProductRow;
+      };
     };
     Enums: {
       user_role: UserRole;

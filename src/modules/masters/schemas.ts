@@ -202,11 +202,14 @@ export const createProductSchema = productFieldsSchema.superRefine((value, ctx) 
 });
 
 export const updateProductSchema = productFieldsSchema.partial().superRefine((value, ctx) => {
-  if (value.product_type === "combo_kit" && !value.kit_packing_mode) {
+  // `undefined` means "keep the existing kit_packing_mode". Only an explicit
+  // null while setting combo_kit is invalid; updateProduct merges against the
+  // stored row before writing.
+  if (value.product_type === "combo_kit" && value.kit_packing_mode === null) {
     ctx.addIssue({
       code: "custom",
       path: ["kit_packing_mode"],
-      message: "Combo kits require a kit packing mode.",
+      message: "Combo kits require a kit packing mode; omit the field to keep the existing mode.",
     });
   }
 

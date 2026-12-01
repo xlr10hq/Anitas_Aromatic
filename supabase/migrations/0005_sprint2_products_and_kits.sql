@@ -238,6 +238,16 @@ declare
   v_kit_type       public.product_type;
   v_component_type public.product_type;
 begin
+  -- Lock both product rows in deterministic id order so a concurrent
+  -- `UPDATE products SET product_type = ...` cannot race (and vice versa).
+  -- FOR SHARE conflicts with FOR NO KEY UPDATE, which a product_type update
+  -- takes, without deadlocking against other kit validations.
+  perform 1
+  from public.products
+  where id in (new.kit_product_id, new.component_product_id)
+  order by id
+  for share;
+
   select product_type
   into v_kit_type
   from public.products
@@ -376,12 +386,26 @@ begin
       using errcode = '22023';
   end if;
 
-  perform 1 from public.products where id = p_kit_product_id for update;
+  -- Existence check first (no lock needed to report a missing kit).
+  perform 1 from public.products where id = p_kit_product_id;
 
   if not found then
     raise exception 'Kit product % does not exist', p_kit_product_id
       using errcode = '23503';
   end if;
+
+  -- Lock the kit and every distinct incoming component in deterministic id
+  -- order. This serializes against product_type updates and against other
+  -- component validations, so the BOM cannot be changed concurrently.
+  perform 1
+  from public.products
+  where id = p_kit_product_id
+     or id in (
+       select (element ->> 'component_product_id')::uuid
+       from jsonb_array_elements(p_components) as element
+     )
+  order by id
+  for share;
 
   delete from public.kit_components where kit_product_id = p_kit_product_id;
 
