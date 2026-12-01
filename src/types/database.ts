@@ -1,7 +1,7 @@
 /**
- * Sprint 0 database contract.
+ * Database contract for Sprint 0–2.
  *
- * Hand-written to mirror `supabase/migrations/0001` + `0002`. Regenerate with
+ * Hand-written to mirror `supabase/migrations/0001` – `0006`. Regenerate with
  * `supabase gen types typescript` once the CLI is wired to the testing project,
  * then keep the exported aliases below in sync.
  */
@@ -35,6 +35,8 @@ export const PACKAGING_CATEGORIES = [
   "pouch",
   "other",
 ] as const;
+export const PRODUCT_TYPES = ["single_product", "kit_only_item", "combo_kit"] as const;
+export const KIT_PACKING_MODES = ["pre_packed", "pack_on_order"] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];
 export type LocationType = (typeof LOCATION_TYPES)[number];
@@ -42,6 +44,8 @@ export type ItemType = (typeof ITEM_TYPES)[number];
 export type MovementType = (typeof MOVEMENT_TYPES)[number];
 export type SupplierType = (typeof SUPPLIER_TYPES)[number];
 export type PackagingCategory = (typeof PACKAGING_CATEGORIES)[number];
+export type ProductType = (typeof PRODUCT_TYPES)[number];
+export type KitPackingMode = (typeof KIT_PACKING_MODES)[number];
 
 // ---------------------------------------------------------------------------
 // Row / Insert / Update types
@@ -153,6 +157,76 @@ export type PackagingMaterialInsert = {
 };
 
 export type PackagingMaterialUpdate = Partial<PackagingMaterialInsert>;
+
+export type ProductRow = {
+  id: string;
+  sku_code: string;
+  rupyz_product_id: string | null;
+  name: string;
+  product_type: ProductType;
+  is_sold_separately: boolean;
+  kit_packing_mode: KitPackingMode | null;
+  default_mrp: number;
+  reorder_point: number;
+  default_manufacturer_id: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProductInsert = {
+  id?: string;
+  sku_code: string;
+  rupyz_product_id?: string | null;
+  name: string;
+  product_type?: ProductType;
+  is_sold_separately?: boolean;
+  kit_packing_mode?: KitPackingMode | null;
+  default_mrp: number;
+  reorder_point?: number;
+  default_manufacturer_id?: string | null;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type ProductUpdate = Partial<ProductInsert>;
+
+export type ProductPackagingLinkRow = {
+  id: string;
+  product_id: string;
+  packaging_material_id: string;
+  qty_per_unit: number;
+  created_at: string;
+};
+
+export type ProductPackagingLinkInsert = {
+  id?: string;
+  product_id: string;
+  packaging_material_id: string;
+  qty_per_unit: number;
+  created_at?: string;
+};
+
+export type ProductPackagingLinkUpdate = Partial<ProductPackagingLinkInsert>;
+
+export type KitComponentRow = {
+  id: string;
+  kit_product_id: string;
+  component_product_id: string;
+  qty_per_kit: number;
+  created_at: string;
+};
+
+export type KitComponentInsert = {
+  id?: string;
+  kit_product_id: string;
+  component_product_id: string;
+  qty_per_kit: number;
+  created_at?: string;
+};
+
+export type KitComponentUpdate = Partial<KitComponentInsert>;
 
 export type BatchRow = {
   id: string;
@@ -298,11 +372,75 @@ export type Database = {
           },
         ];
       };
+      products: {
+        Row: ProductRow;
+        Insert: ProductInsert;
+        Update: ProductUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "products_default_manufacturer_id_fkey";
+            columns: ["default_manufacturer_id"];
+            isOneToOne: false;
+            referencedRelation: "suppliers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      product_packaging_links: {
+        Row: ProductPackagingLinkRow;
+        Insert: ProductPackagingLinkInsert;
+        Update: ProductPackagingLinkUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "product_packaging_links_product_id_fkey";
+            columns: ["product_id"];
+            isOneToOne: false;
+            referencedRelation: "products";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "product_packaging_links_packaging_material_id_fkey";
+            columns: ["packaging_material_id"];
+            isOneToOne: false;
+            referencedRelation: "packaging_materials";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      kit_components: {
+        Row: KitComponentRow;
+        Insert: KitComponentInsert;
+        Update: KitComponentUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "kit_components_kit_product_id_fkey";
+            columns: ["kit_product_id"];
+            isOneToOne: false;
+            referencedRelation: "products";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "kit_components_component_product_id_fkey";
+            columns: ["component_product_id"];
+            isOneToOne: false;
+            referencedRelation: "products";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       batches: {
         Row: BatchRow;
         Insert: BatchInsert;
         Update: BatchUpdate;
-        Relationships: [];
+        Relationships: [
+          {
+            foreignKeyName: "batches_product_id_fkey";
+            columns: ["product_id"];
+            isOneToOne: false;
+            referencedRelation: "products";
+            referencedColumns: ["id"];
+          },
+        ];
       };
       stock_movements: {
         Row: StockMovementRow;
@@ -329,6 +467,37 @@ export type Database = {
         Args: Record<string, never>;
         Returns: UserRole | null;
       };
+      replace_product_packaging_links: {
+        Args: {
+          p_product_id: string;
+          p_links: Array<{ packaging_material_id: string; qty_per_unit: number }>;
+        };
+        Returns: number;
+      };
+      replace_kit_components: {
+        Args: {
+          p_kit_product_id: string;
+          p_components: Array<{ component_product_id: string; qty_per_kit: number }>;
+        };
+        Returns: number;
+      };
+      create_product_with_links: {
+        Args: {
+          p_sku_code: string;
+          p_name: string;
+          p_default_mrp: number;
+          p_product_type?: ProductType;
+          p_is_sold_separately?: boolean;
+          p_kit_packing_mode?: KitPackingMode | null;
+          p_reorder_point?: number;
+          p_default_manufacturer_id?: string | null;
+          p_rupyz_product_id?: string | null;
+          p_is_active?: boolean;
+          p_packaging_links?: Array<{ packaging_material_id: string; qty_per_unit: number }>;
+          p_kit_components?: Array<{ component_product_id: string; qty_per_kit: number }>;
+        };
+        Returns: ProductRow;
+      };
     };
     Enums: {
       user_role: UserRole;
@@ -337,6 +506,8 @@ export type Database = {
       movement_type: MovementType;
       supplier_type: SupplierType;
       packaging_category: PackagingCategory;
+      product_type: ProductType;
+      kit_packing_mode: KitPackingMode;
     };
     CompositeTypes: {
       [_ in never]: never;
@@ -357,6 +528,8 @@ export const itemTypeSchema = z.enum(ITEM_TYPES);
 export const movementTypeSchema = z.enum(MOVEMENT_TYPES);
 export const supplierTypeSchema = z.enum(SUPPLIER_TYPES);
 export const packagingCategorySchema = z.enum(PACKAGING_CATEGORIES);
+export const productTypeSchema = z.enum(PRODUCT_TYPES);
+export const kitPackingModeSchema = z.enum(KIT_PACKING_MODES);
 
 export const uuidSchema = z.uuid("Must be a valid UUID");
 

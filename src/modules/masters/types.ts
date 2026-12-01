@@ -6,7 +6,9 @@
  * Client Component bundle.
  */
 import type {
+  KitPackingMode,
   PackagingCategory,
+  ProductType,
   SupplierType,
 } from "@/types/database";
 
@@ -43,4 +45,44 @@ export type PackagingMaterialListItem = {
   is_active: boolean;
   created_at: string;
   updated_at: string;
+};
+
+export type ProductListItem = {
+  id: string;
+  sku_code: string;
+  rupyz_product_id: string | null;
+  name: string;
+  product_type: ProductType;
+  is_sold_separately: boolean;
+  kit_packing_mode: KitPackingMode | null;
+  default_mrp: number;
+  reorder_point: number;
+  default_manufacturer_id: string | null;
+  default_manufacturer_name: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProductPackagingLinkItem = {
+  id: string;
+  packaging_material_id: string;
+  qty_per_unit: number;
+  packaging_material_name: string | null;
+  packaging_material_code: string | null;
+  category: PackagingCategory | null;
+};
+
+export type ProductKitComponentItem = {
+  id: string;
+  component_product_id: string;
+  qty_per_kit: number;
+  component_name: string | null;
+  component_sku_code: string | null;
+  component_type: ProductType | null;
+};
+
+export type ProductDetail = ProductListItem & {
+  packaging_links: ProductPackagingLinkItem[];
+  kit_components: ProductKitComponentItem[];
 };
