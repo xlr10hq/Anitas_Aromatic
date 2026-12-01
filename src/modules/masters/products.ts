@@ -321,50 +321,25 @@ export async function updateProduct(
     return { data: null, error: denied };
   }
 
-  const { data: existing, error: existingError } = await supabase
-    .from("products")
-    .select("id, product_type, kit_packing_mode")
-    .eq("id", idParsed.data)
-    .maybeSingle();
-
-  if (existingError) {
-    return { data: null, error: existingError.message };
-  }
-
-  if (!existing) {
-    return { data: null, error: "Product not found." };
-  }
-
-  const nextProductType = parsed.data.product_type ?? existing.product_type;
-  const nextKitPackingMode =
-    parsed.data.kit_packing_mode !== undefined
-      ? parsed.data.kit_packing_mode
-      : existing.kit_packing_mode;
-
-  if (nextProductType === "combo_kit" && nextKitPackingMode === null) {
-    return { data: null, error: "Combo kits require a kit packing mode." };
-  }
-
-  if (
-    parsed.data.kit_packing_mode !== undefined &&
-    parsed.data.kit_packing_mode !== null &&
-    nextProductType !== "combo_kit"
-  ) {
-    return { data: null, error: "Only combo kits may have a kit packing mode." };
-  }
-
-  if (nextProductType === "kit_only_item" && parsed.data.is_sold_separately === true) {
-    return { data: null, error: "Kit-only items cannot be sold separately." };
-  }
-
   const payload: ProductUpdate = { ...parsed.data };
 
-  if (parsed.data.product_type !== undefined) {
-    payload.kit_packing_mode =
-      nextProductType === "combo_kit" ? nextKitPackingMode : null;
+  if (parsed.data.kit_packing_mode !== undefined) {
+    // Explicit value (including null): write exactly what the caller sent.
+    payload.kit_packing_mode = parsed.data.kit_packing_mode;
+  } else if (parsed.data.product_type !== undefined) {
+    if (parsed.data.product_type === "combo_kit") {
+      // Mode omitted while (re)asserting combo_kit: keep the stored mode.
+      delete payload.kit_packing_mode;
+    } else {
+      // Downgrading away from combo_kit clears the stored mode.
+      payload.kit_packing_mode = null;
+    }
+  } else {
+    // Neither field provided: never touch the stored mode.
+    delete payload.kit_packing_mode;
   }
 
-  if (nextProductType === "kit_only_item") {
+  if (parsed.data.product_type === "kit_only_item") {
     payload.is_sold_separately = false;
   }
 
@@ -376,6 +351,14 @@ export async function updateProduct(
     .maybeSingle();
 
   if (error) {
+    if (
+      error.message.includes("products_kit_packing_mode_check") &&
+      parsed.data.product_type === "combo_kit" &&
+      parsed.data.kit_packing_mode === undefined
+    ) {
+      return { data: null, error: "Combo kits require a kit packing mode." };
+    }
+
     return { data: null, error: mapProductWriteError(error.message) };
   }
 

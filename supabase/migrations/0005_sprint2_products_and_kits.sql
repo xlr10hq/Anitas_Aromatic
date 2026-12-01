@@ -364,8 +364,9 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_role  public.user_role := public.get_my_role();
-  v_count integer := 0;
+  v_role     public.user_role := public.get_my_role();
+  v_count    integer := 0;
+  v_lock_ids uuid[];
 begin
   if v_role is distinct from 'admin' then
     raise exception 'Permission denied: admin role required to replace kit components'
@@ -394,18 +395,23 @@ begin
       using errcode = '23503';
   end if;
 
-  -- Lock the kit and every distinct incoming component in deterministic id
-  -- order. This serializes against product_type updates and against other
-  -- component validations, so the BOM cannot be changed concurrently.
+  -- Build a deduplicated id set (kit + incoming components) and lock it
+  -- exclusively in ascending id order. FOR UPDATE serializes BOM replacement
+  -- against every other writer, including validate_kit_component's FOR SHARE.
+  select array_agg(ids.id order by ids.id)
+  into v_lock_ids
+  from (
+    select p_kit_product_id as id
+    union
+    select (element ->> 'component_product_id')::uuid
+    from jsonb_array_elements(p_components) as element
+  ) as ids;
+
   perform 1
   from public.products
-  where id = p_kit_product_id
-     or id in (
-       select (element ->> 'component_product_id')::uuid
-       from jsonb_array_elements(p_components) as element
-     )
+  where id = any(v_lock_ids)
   order by id
-  for share;
+  for update;
 
   delete from public.kit_components where kit_product_id = p_kit_product_id;
 

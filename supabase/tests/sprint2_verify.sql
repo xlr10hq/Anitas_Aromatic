@@ -470,6 +470,54 @@ begin
       raise notice 'PASS 14: exec_stock_movement rejects an unknown item';
   end;
 
+  -- A product batch must belong to the product being moved.
+  begin
+    perform public.exec_stock_movement(
+      p_item_type       => 'product',
+      p_item_id         => v_single2,
+      p_batch_id        => v_batch,
+      p_location_id     => v_main_office,
+      p_movement_type   => 'opening_balance',
+      p_quantity_change => 1,
+      p_reference_id    => null,
+      p_notes           => 'Sprint 2 verify: mismatched batch',
+      p_user_id         => v_admin
+    );
+
+    raise exception 'TEST FAILED: mismatched product/batch was accepted'
+      using errcode = '90077';
+  exception
+    when sqlstate '23503' then
+      if sqlerrm not ilike '%does not belong to product%' then
+        raise exception 'TEST FAILED: unexpected error: %', sqlerrm using errcode = '90078';
+      end if;
+      raise notice 'PASS 14a: product movement rejects another product''s batch';
+  end;
+
+  -- Packaging is never batch-tracked.
+  begin
+    perform public.exec_stock_movement(
+      p_item_type       => 'packaging',
+      p_item_id         => v_material1,
+      p_batch_id        => v_batch,
+      p_location_id     => v_main_office,
+      p_movement_type   => 'opening_balance',
+      p_quantity_change => 1,
+      p_reference_id    => null,
+      p_notes           => 'Sprint 2 verify: packaging with batch',
+      p_user_id         => v_admin
+    );
+
+    raise exception 'TEST FAILED: packaging movement with a batch was accepted'
+      using errcode = '90079';
+  exception
+    when sqlstate '22023' then
+      if sqlerrm not ilike '%cannot reference a product batch%' then
+        raise exception 'TEST FAILED: unexpected error: %', sqlerrm using errcode = '90080';
+      end if;
+      raise notice 'PASS 14b: packaging movement with a batch rejected';
+  end;
+
   -- Direct stock_balances mutation is no longer allowed for admins.
   update public.stock_balances
   set on_hand = 999

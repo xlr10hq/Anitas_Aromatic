@@ -448,11 +448,22 @@ begin
       using errcode = '23503';
   end if;
 
-  if p_batch_id is not null then
-    perform 1 from public.batches where id = p_batch_id;
+  -- Packaging is not batch-tracked: a batch reference is always a caller bug.
+  if p_item_type = 'packaging' and p_batch_id is not null then
+    raise exception 'Packaging stock movements cannot reference a product batch'
+      using errcode = '22023';
+  end if;
+
+  -- A product batch must exist AND belong to the product being moved.
+  if p_item_type = 'product' and p_batch_id is not null then
+    perform 1
+    from public.batches
+    where id = p_batch_id
+      and product_id = p_item_id;
 
     if not found then
-      raise exception 'Batch % does not exist', p_batch_id
+      raise exception 'Batch % does not exist or does not belong to product %',
+        p_batch_id, p_item_id
         using errcode = '23503';
     end if;
   end if;
