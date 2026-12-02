@@ -74,6 +74,8 @@ declare
   v_count                 integer;
   v_result                jsonb;
   v_product_movement_id   uuid;
+  v_mrp_product           uuid;
+  v_batch_mrp             numeric;
   v_cleanup_distributor   uuid;
   v_cleanup_location      uuid;
   v_cleanup_location2     uuid;
@@ -445,6 +447,53 @@ begin
       end if;
       raise notice 'PASS 17: conflicting batch expiry rejected';
   end;
+
+  -- 6b. Omitting batch MRP on a second location inherits the batch price -----
+  insert into public.products (sku_code, name, product_type, default_mrp)
+  values ('S3-MRP-INHERIT', 'S3 MRP Inherit', 'single_product', 200.00)
+  returning id into v_mrp_product;
+
+  v_result := public.initialize_opening_stock(
+    p_location_id  => v_main_office,
+    p_item_type    => 'product',
+    p_item_id      => v_mrp_product,
+    p_quantity     => 5,
+    p_batch_number => 'S3-MRP-BATCH',
+    p_expiry_date  => '2028-06-30',
+    p_batch_mrp    => 180.00
+  );
+
+  v_result := public.initialize_opening_stock(
+    p_location_id  => v_manufacturer_location,
+    p_item_type    => 'product',
+    p_item_id      => v_mrp_product,
+    p_quantity     => 3,
+    p_batch_number => 'S3-MRP-BATCH',
+    p_expiry_date  => '2028-06-30',
+    p_batch_mrp    => null
+  );
+
+  select batch_mrp into v_batch_mrp
+  from public.batches
+  where product_id = v_mrp_product
+    and batch_number = 'S3-MRP-BATCH';
+
+  if v_batch_mrp is distinct from 180.00 then
+    raise exception 'TEST FAILED: inherited batch MRP is % (expected 180)', v_batch_mrp;
+  end if;
+
+  select on_hand into v_count
+  from public.stock_balances
+  where item_type = 'product'
+    and item_id = v_mrp_product
+    and location_id = v_manufacturer_location
+    and batch_id = (v_result ->> 'batch_id')::uuid;
+
+  if v_count is distinct from 3 then
+    raise exception 'TEST FAILED: second-location opening on_hand is % (expected 3)', v_count;
+  end if;
+
+  raise notice 'PASS 17b: omitted batch MRP inherited the existing batch price';
 
   -- packaging at a manufacturer location, no batch
   v_result := public.initialize_opening_stock(

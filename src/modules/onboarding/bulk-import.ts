@@ -226,7 +226,6 @@ export async function importPackagingBatch(
 
   const results: BulkRowResult[] = [];
   const seenCodes = new Set<string>();
-  const seenNames = new Set<string>();
   const dryRun = input.dryRun ?? false;
 
   for (const [index, raw] of input.rows.entries()) {
@@ -273,20 +272,18 @@ export async function importPackagingBatch(
       }
 
       const codeKey = normalizeKey(parsed.data.packaging_code);
-      const nameKey = normalizeKey(parsed.data.name);
 
-      if (seenCodes.has(codeKey) || seenNames.has(nameKey)) {
+      if (seenCodes.has(codeKey)) {
         pushResult(
           results,
           rowNumber,
           "duplicate",
-          "Packaging code or name appears more than once in this batch.",
+          "Packaging code appears more than once in this batch.",
         );
         continue;
       }
 
       seenCodes.add(codeKey);
-      seenNames.add(nameKey);
 
       const existing = await supabase
         .from("packaging_materials")
@@ -704,35 +701,9 @@ export async function importOpeningStockBatch(
           continue;
         }
 
-        const effectiveMrp = batchMrp ?? product.data.default_mrp;
-
-        if (effectiveMrp == null || effectiveMrp <= 0) {
-          pushResult(results, rowNumber, "error", "Batch MRP must be greater than zero.");
-          continue;
-        }
-
         itemId = product.data.id;
 
-        // The same batch may not appear twice in the sheet with conflicting
-        // expiry/MRP before it even reaches the database.
         const batchKey = `${itemId}:${batchNumber}`;
-        const earlier = seenBatches.get(batchKey);
-
-        if (
-          earlier &&
-          (earlier.expiry !== expiryDate || earlier.mrp !== effectiveMrp)
-        ) {
-          pushResult(
-            results,
-            rowNumber,
-            "error",
-            `Batch "${batchNumber}" appears more than once with a conflicting expiry date or MRP.`,
-          );
-          continue;
-        }
-
-        seenBatches.set(batchKey, { expiry: expiryDate, mrp: effectiveMrp });
-
         const existingBatch = await supabase
           .from("batches")
           .select("id, expiry_date, batch_mrp")
@@ -745,31 +716,56 @@ export async function importOpeningStockBatch(
           continue;
         }
 
-        if (existingBatch.data) {
-          if (existingBatch.data.expiry_date !== expiryDate) {
+        const seenBatch = seenBatches.get(batchKey);
+        const knownBatch = existingBatch.data
+          ? {
+              id: existingBatch.data.id,
+              expiry: existingBatch.data.expiry_date,
+              mrp: Number(existingBatch.data.batch_mrp),
+            }
+          : seenBatch;
+
+        if (knownBatch) {
+          if (knownBatch.expiry !== expiryDate) {
             pushResult(
               results,
               rowNumber,
               "error",
-              `Batch "${batchNumber}" already exists with expiry ${existingBatch.data.expiry_date}.`,
+              `Batch "${batchNumber}" already exists with expiry ${knownBatch.expiry}.`,
             );
             continue;
           }
 
           if (
-            batchMrp != null &&
-            Number(existingBatch.data.batch_mrp) !== batchMrp
+            raw.batch_mrp !== undefined &&
+            raw.batch_mrp !== null &&
+            Number(raw.batch_mrp) !== Number(knownBatch.mrp)
           ) {
             pushResult(
               results,
               rowNumber,
               "error",
-              `Batch "${batchNumber}" already exists with MRP ${existingBatch.data.batch_mrp}.`,
+              `Batch "${batchNumber}" already exists with MRP ${knownBatch.mrp}.`,
             );
             continue;
           }
 
-          batchId = existingBatch.data.id;
+          // Omitted MRP (or a matching explicit MRP): inherit the known price.
+          batchId = existingBatch.data?.id ?? null;
+        } else {
+          const effectiveMrp = raw.batch_mrp ?? product.data.default_mrp;
+
+          if (effectiveMrp == null || effectiveMrp <= 0) {
+            pushResult(results, rowNumber, "error", "Batch MRP must be greater than zero.");
+            continue;
+          }
+
+          seenBatches.set(batchKey, {
+            expiry: expiryDate,
+            mrp: Number(effectiveMrp),
+          });
+
+          batchId = null;
         }
       } else {
         if (
