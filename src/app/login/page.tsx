@@ -2,19 +2,11 @@ import type { Metadata } from "next";
 
 import { LoginForm } from "@/components/auth/login-form";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
+import { safeNextPath } from "@/lib/safe-next-path";
 
 export const metadata: Metadata = {
   title: "Sign in",
 };
-
-/** Same-origin guard: blocks `//evil.com` and absolute URLs from `?next=`. */
-function safeNextPath(value: string | string[] | undefined): string {
-  const raw = Array.isArray(value) ? value[0] : value;
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) {
-    return "/dashboard";
-  }
-  return raw;
-}
 
 export default async function LoginPage({
   searchParams,
