@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { PackagePlus, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { SignOutButton } from "@/components/auth/sign-out-button";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { cx } from "@/lib/cx";
 import { LOCATION_TAGS, PRIMARY_NAV } from "@/lib/navigation";
@@ -139,6 +140,7 @@ export function Sidebar({ open, onClose, user, onQuickReceive }: SidebarProps) {
               </p>
             </div>
             <ThemeToggle />
+            <SignOutButton />
           </div>
         </div>
       </aside>
