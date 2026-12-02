@@ -384,7 +384,7 @@ grant execute on function public.create_product_with_links(
 -- ----------------------------------------------------------------------------
 -- 9. Hardening — validate the item before moving stock
 -- ----------------------------------------------------------------------------
-create or replace function public.exec_stock_movement(
+create or replace function public._exec_stock_movement_returning_id(
   p_item_type       public.item_type,
   p_item_id         uuid,
   p_batch_id        uuid,
@@ -395,17 +395,18 @@ create or replace function public.exec_stock_movement(
   p_notes           text default null,
   p_user_id         uuid default null
 )
-returns public.stock_balances
+returns uuid
 language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_role      public.user_role := public.get_my_role();
-  v_actor_id  uuid;
-  v_balance   public.stock_balances;
-  v_on_hand   integer;
-  v_reserved  integer;
+  v_role        public.user_role := public.get_my_role();
+  v_actor_id    uuid;
+  v_balance     public.stock_balances;
+  v_on_hand     integer;
+  v_reserved    integer;
+  v_movement_id uuid;
 begin
   -- 7.1 Authorisation: active admin/editor only.
   if v_role is null then
@@ -567,14 +568,77 @@ begin
     p_reference_id,
     p_notes,
     v_actor_id
+  )
+  returning id into v_movement_id;
+
+  return v_movement_id;
+end;
+$$;
+
+create or replace function public.exec_stock_movement(
+  p_item_type       public.item_type,
+  p_item_id         uuid,
+  p_batch_id        uuid,
+  p_location_id     uuid,
+  p_movement_type   public.movement_type,
+  p_quantity_change integer,
+  p_reference_id    uuid default null,
+  p_notes           text default null,
+  p_user_id         uuid default null
+)
+returns public.stock_balances
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_balance public.stock_balances;
+begin
+  -- All validation, locking, balance updates and ledger writes live in the
+  -- private helper. This wrapper keeps the original public API intact.
+  perform public._exec_stock_movement_returning_id(
+    p_item_type       => p_item_type,
+    p_item_id         => p_item_id,
+    p_batch_id        => p_batch_id,
+    p_location_id     => p_location_id,
+    p_movement_type   => p_movement_type,
+    p_quantity_change => p_quantity_change,
+    p_reference_id    => p_reference_id,
+    p_notes           => p_notes,
+    p_user_id         => p_user_id
   );
+
+  select *
+  into v_balance
+  from public.stock_balances
+  where item_type = p_item_type
+    and item_id = p_item_id
+    and batch_id is not distinct from p_batch_id
+    and location_id = p_location_id;
 
   return v_balance;
 end;
 $$;
 
+comment on function public._exec_stock_movement_returning_id(
+  public.item_type, uuid, uuid, uuid, public.movement_type, integer, uuid, text, uuid
+) is
+  'Internal ledger writer: locks/updates stock_balances and returns the exact stock_movements id. Not callable by API roles.';
+
+revoke all on function public._exec_stock_movement_returning_id(
+  public.item_type, uuid, uuid, uuid, public.movement_type, integer, uuid, text, uuid
+) from public;
+
+revoke all on function public._exec_stock_movement_returning_id(
+  public.item_type, uuid, uuid, uuid, public.movement_type, integer, uuid, text, uuid
+) from anon;
+
+revoke all on function public._exec_stock_movement_returning_id(
+  public.item_type, uuid, uuid, uuid, public.movement_type, integer, uuid, text, uuid
+) from authenticated;
+
 comment on function public.exec_stock_movement is
-  'Single entry point for stock writes: validates the item, locks the balance row, enforces non-negative on_hand/reserved/available and appends to stock_movements.';
+  'Single public entry point for stock writes: delegates to the internal ledger writer and returns the updated balance.';
 
 revoke all on function public.exec_stock_movement(
   public.item_type, uuid, uuid, uuid, public.movement_type, integer, uuid, text, uuid

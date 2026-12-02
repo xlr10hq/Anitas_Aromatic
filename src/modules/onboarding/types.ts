@@ -68,6 +68,7 @@ export type ProductImportRow = {
 };
 
 export type BuyerImportRow = {
+  rupyz_customer_id?: string | null;
   company_name: string;
   buyer_type: BuyerType;
   gstin?: string | null;

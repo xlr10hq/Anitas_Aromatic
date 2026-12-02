@@ -187,18 +187,6 @@ begin
 
     v_batch_id := v_batch.id;
 
-    perform public.exec_stock_movement(
-      p_item_type       => 'product',
-      p_item_id         => p_item_id,
-      p_batch_id        => v_batch_id,
-      p_location_id     => p_location_id,
-      p_movement_type   => 'opening_balance',
-      p_quantity_change => p_quantity,
-      p_reference_id    => null,
-      p_notes           => p_notes,
-      p_user_id         => null
-    );
-
   elsif p_item_type = 'packaging' then
     -- 2.3 Packaging is not batch-tracked.
     if p_batch_number is not null
@@ -225,35 +213,44 @@ begin
         using errcode = '22023';
     end if;
 
-    perform public.exec_stock_movement(
-      p_item_type       => 'packaging',
-      p_item_id         => p_item_id,
-      p_batch_id        => null,
-      p_location_id     => p_location_id,
-      p_movement_type   => 'opening_balance',
-      p_quantity_change => p_quantity,
-      p_reference_id    => null,
-      p_notes           => p_notes,
-      p_user_id         => null
-    );
-
     v_batch_id := null;
 
   else
     raise exception 'Unsupported item type %', p_item_type using errcode = '22023';
   end if;
 
-  -- 2.4 exec_stock_movement() locked the balance row, so the newest movement
-  -- for this exact key is the one just written.
-  select id
-  into v_movement_id
-  from public.stock_movements
-  where item_type = p_item_type
+  -- 2.4 Serialize first-time inserts for this exact stock slot. Locking a
+  -- non-existent stock_balances row with FOR UPDATE would not serialize, so
+  -- use a transaction-scoped advisory lock keyed on location/item/batch.
+  perform pg_advisory_xact_lock(
+    hashtext(p_location_id::text || ':' || p_item_id::text),
+    hashtext(p_item_type::text || ':' || coalesce(v_batch_id::text, 'none'))
+  );
+
+  perform 1
+  from public.stock_balances
+  where location_id = p_location_id
+    and item_type = p_item_type
     and item_id = p_item_id
-    and location_id = p_location_id
     and batch_id is not distinct from v_batch_id
-  order by created_at desc
-  limit 1;
+    and on_hand > 0;
+
+  if found then
+    raise exception 'Opening stock already exists for this item, location, and batch'
+      using errcode = '23505';
+  end if;
+
+  v_movement_id := public._exec_stock_movement_returning_id(
+    p_item_type       => p_item_type,
+    p_item_id         => p_item_id,
+    p_batch_id        => v_batch_id,
+    p_location_id     => p_location_id,
+    p_movement_type   => 'opening_balance',
+    p_quantity_change => p_quantity,
+    p_reference_id    => null,
+    p_notes           => p_notes,
+    p_user_id         => null
+  );
 
   return jsonb_build_object(
     'stock_movement_id', v_movement_id,

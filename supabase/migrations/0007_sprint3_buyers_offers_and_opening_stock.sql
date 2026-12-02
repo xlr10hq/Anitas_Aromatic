@@ -201,6 +201,34 @@ create trigger buyers_prevent_delete_with_stock
   for each row
   execute function public.prevent_delete_distributor_with_stock();
 
+-- Once the buyer row is gone, remove its consignment location. If any other
+-- table still references the location with ON DELETE RESTRICT, PostgreSQL
+-- rolls the whole distributor deletion back.
+create or replace function public.cleanup_deleted_distributor_location()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if old.linked_location_id is not null then
+    delete from public.storage_locations
+    where id = old.linked_location_id;
+  end if;
+
+  return old;
+end;
+$$;
+
+comment on function public.cleanup_deleted_distributor_location() is
+  'Deletes the consignment storage location after its distributor buyer row is removed.';
+
+drop trigger if exists buyers_cleanup_deleted_location on public.buyers;
+create trigger buyers_cleanup_deleted_location
+  after delete on public.buyers
+  for each row
+  execute function public.cleanup_deleted_distributor_location();
+
 -- ----------------------------------------------------------------------------
 -- 5. public.offers
 -- ----------------------------------------------------------------------------

@@ -33,6 +33,10 @@ function cleanText(value: string | null | undefined): string {
   return (value ?? "").replace(/^\uFEFF/, "").trim();
 }
 
+function normalizeKey(value: string): string {
+  return cleanText(value).toLowerCase();
+}
+
 function toMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
@@ -68,6 +72,14 @@ function summarise(rows: BulkRowResult[]): BulkImportResult {
   }
 
   return { rows, summary };
+}
+
+function isDuplicateOpeningStockError(error: { code?: string; message: string }): boolean {
+  return (
+    error.code === "23505" ||
+    error.message.toLowerCase().includes("opening stock already exists") ||
+    error.message.toLowerCase().includes("duplicate key value")
+  );
 }
 
 const optionalDateSchema = z
@@ -131,6 +143,7 @@ export async function importSuppliersBatch(
   }
 
   const results: BulkRowResult[] = [];
+  const seenNames = new Set<string>();
   const dryRun = input.dryRun ?? false;
 
   for (const [index, raw] of input.rows.entries()) {
@@ -152,6 +165,15 @@ export async function importSuppliersBatch(
         pushResult(results, rowNumber, "error", formatZodError(parsed.error));
         continue;
       }
+
+      const nameKey = normalizeKey(parsed.data.name);
+
+      if (seenNames.has(nameKey)) {
+        pushResult(results, rowNumber, "duplicate", "Supplier name appears more than once in this batch.");
+        continue;
+      }
+
+      seenNames.add(nameKey);
 
       const existing = await supabase
         .from("suppliers")
@@ -203,6 +225,8 @@ export async function importPackagingBatch(
   }
 
   const results: BulkRowResult[] = [];
+  const seenCodes = new Set<string>();
+  const seenNames = new Set<string>();
   const dryRun = input.dryRun ?? false;
 
   for (const [index, raw] of input.rows.entries()) {
@@ -247,6 +271,22 @@ export async function importPackagingBatch(
         pushResult(results, rowNumber, "error", formatZodError(parsed.error));
         continue;
       }
+
+      const codeKey = normalizeKey(parsed.data.packaging_code);
+      const nameKey = normalizeKey(parsed.data.name);
+
+      if (seenCodes.has(codeKey) || seenNames.has(nameKey)) {
+        pushResult(
+          results,
+          rowNumber,
+          "duplicate",
+          "Packaging code or name appears more than once in this batch.",
+        );
+        continue;
+      }
+
+      seenCodes.add(codeKey);
+      seenNames.add(nameKey);
 
       const existing = await supabase
         .from("packaging_materials")
@@ -298,6 +338,7 @@ export async function importProductsBatch(
   }
 
   const results: BulkRowResult[] = [];
+  const seenSkus = new Set<string>();
   const dryRun = input.dryRun ?? false;
 
   for (const [index, raw] of input.rows.entries()) {
@@ -351,6 +392,15 @@ export async function importProductsBatch(
         pushResult(results, rowNumber, "error", formatZodError(parsed.error));
         continue;
       }
+
+      const skuKey = normalizeKey(parsed.data.sku_code);
+
+      if (seenSkus.has(skuKey)) {
+        pushResult(results, rowNumber, "duplicate", "SKU appears more than once in this batch.");
+        continue;
+      }
+
+      seenSkus.add(skuKey);
 
       const existing = await supabase
         .from("products")
@@ -419,6 +469,8 @@ export async function importBuyersBatch(
   }
 
   const results: BulkRowResult[] = [];
+  const seenCustomerIds = new Set<string>();
+  const seenCompanyNames = new Set<string>();
   const dryRun = input.dryRun ?? false;
 
   for (const [index, raw] of input.rows.entries()) {
@@ -427,6 +479,7 @@ export async function importBuyersBatch(
       const companyName = cleanText(raw.company_name);
       const parsed = createBuyerSchema.safeParse({
         company_name: companyName,
+        rupyz_customer_id: raw.rupyz_customer_id,
         buyer_type: raw.buyer_type,
         gstin: raw.gstin,
         base_discount_pct: raw.base_discount_pct ?? undefined,
@@ -443,6 +496,47 @@ export async function importBuyersBatch(
       if (!parsed.success) {
         pushResult(results, rowNumber, "error", formatZodError(parsed.error));
         continue;
+      }
+
+      const companyKey = normalizeKey(parsed.data.company_name);
+      const customerId = parsed.data.rupyz_customer_id ?? null;
+      const customerKey = customerId ? normalizeKey(customerId) : null;
+
+      if (
+        seenCompanyNames.has(companyKey) ||
+        (customerKey !== null && seenCustomerIds.has(customerKey))
+      ) {
+        pushResult(
+          results,
+          rowNumber,
+          "duplicate",
+          "Buyer company name or Rupyz customer id appears more than once in this batch.",
+        );
+        continue;
+      }
+
+      seenCompanyNames.add(companyKey);
+
+      if (customerKey !== null) {
+        seenCustomerIds.add(customerKey);
+      }
+
+      if (customerId) {
+        const existingCustomer = await supabase
+          .from("buyers")
+          .select("id")
+          .eq("rupyz_customer_id", customerId)
+          .maybeSingle();
+
+        if (existingCustomer.error) {
+          pushResult(results, rowNumber, "error", existingCustomer.error.message);
+          continue;
+        }
+
+        if (existingCustomer.data) {
+          pushResult(results, rowNumber, "duplicate", "Rupyz customer id already exists.");
+          continue;
+        }
       }
 
       const existing = await supabase
@@ -495,6 +589,8 @@ export async function importOpeningStockBatch(
   }
 
   const results: BulkRowResult[] = [];
+  const seenSlots = new Set<string>();
+  const seenBatches = new Map<string, { expiry: string; mrp: number }>();
   const dryRun = input.dryRun ?? false;
 
   for (const [index, raw] of input.rows.entries()) {
@@ -511,19 +607,19 @@ export async function importOpeningStockBatch(
       }
 
       const locationName = cleanText(raw.location_name);
-      const location = await supabase
+      const locations = await supabase
         .from("storage_locations")
         .select("id")
         .eq("name", locationName)
         .eq("is_active", true)
-        .maybeSingle();
+        .limit(2);
 
-      if (location.error) {
-        pushResult(results, rowNumber, "error", location.error.message);
+      if (locations.error) {
+        pushResult(results, rowNumber, "error", locations.error.message);
         continue;
       }
 
-      if (!location.data) {
+      if (!locations.data || locations.data.length === 0) {
         pushResult(
           results,
           rowNumber,
@@ -532,6 +628,18 @@ export async function importOpeningStockBatch(
         );
         continue;
       }
+
+      if (locations.data.length > 1) {
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          `Multiple active storage locations are named "${locationName}"; disambiguate the sheet.`,
+        );
+        continue;
+      }
+
+      const locationId = locations.data[0].id;
 
       let itemId: string;
       let batchId: string | null = null;
@@ -544,7 +652,7 @@ export async function importOpeningStockBatch(
         const skuCode = cleanText(raw.sku_code);
         const product = await supabase
           .from("products")
-          .select("id, is_active, product_type, kit_packing_mode")
+          .select("id, is_active, product_type, kit_packing_mode, default_mrp")
           .eq("sku_code", skuCode)
           .maybeSingle();
 
@@ -576,9 +684,9 @@ export async function importOpeningStockBatch(
           continue;
         }
 
-        batchNumber = cleanText(raw.batch_number);
-        expiryDate = raw.expiry_date ?? null;
-        manufactureDate = raw.manufacture_date ?? null;
+        batchNumber = cleanText(raw.batch_number) || null;
+        expiryDate = cleanText(raw.expiry_date) || null;
+        manufactureDate = cleanText(raw.manufacture_date) || null;
         batchMrp = raw.batch_mrp ?? null;
 
         if (!batchNumber) {
@@ -596,11 +704,38 @@ export async function importOpeningStockBatch(
           continue;
         }
 
+        const effectiveMrp = batchMrp ?? product.data.default_mrp;
+
+        if (effectiveMrp == null || effectiveMrp <= 0) {
+          pushResult(results, rowNumber, "error", "Batch MRP must be greater than zero.");
+          continue;
+        }
+
         itemId = product.data.id;
+
+        // The same batch may not appear twice in the sheet with conflicting
+        // expiry/MRP before it even reaches the database.
+        const batchKey = `${itemId}:${batchNumber}`;
+        const earlier = seenBatches.get(batchKey);
+
+        if (
+          earlier &&
+          (earlier.expiry !== expiryDate || earlier.mrp !== effectiveMrp)
+        ) {
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            `Batch "${batchNumber}" appears more than once with a conflicting expiry date or MRP.`,
+          );
+          continue;
+        }
+
+        seenBatches.set(batchKey, { expiry: expiryDate, mrp: effectiveMrp });
 
         const existingBatch = await supabase
           .from("batches")
-          .select("id")
+          .select("id, expiry_date, batch_mrp")
           .eq("product_id", itemId)
           .eq("batch_number", batchNumber)
           .maybeSingle();
@@ -610,7 +745,32 @@ export async function importOpeningStockBatch(
           continue;
         }
 
-        batchId = existingBatch.data?.id ?? null;
+        if (existingBatch.data) {
+          if (existingBatch.data.expiry_date !== expiryDate) {
+            pushResult(
+              results,
+              rowNumber,
+              "error",
+              `Batch "${batchNumber}" already exists with expiry ${existingBatch.data.expiry_date}.`,
+            );
+            continue;
+          }
+
+          if (
+            batchMrp != null &&
+            Number(existingBatch.data.batch_mrp) !== batchMrp
+          ) {
+            pushResult(
+              results,
+              rowNumber,
+              "error",
+              `Batch "${batchNumber}" already exists with MRP ${existingBatch.data.batch_mrp}.`,
+            );
+            continue;
+          }
+
+          batchId = existingBatch.data.id;
+        }
       } else {
         if (
           raw.batch_number != null ||
@@ -662,6 +822,20 @@ export async function importOpeningStockBatch(
         itemId = material.data.id;
       }
 
+      const slotKey = `${locationId}:${raw.item_type}:${itemId}:${batchNumber ?? ""}`;
+
+      if (seenSlots.has(slotKey)) {
+        pushResult(
+          results,
+          rowNumber,
+          "duplicate",
+          "Opening stock for this item/location/batch appears more than once in this batch.",
+        );
+        continue;
+      }
+
+      seenSlots.add(slotKey);
+
       // Duplicate = this exact item/location/batch already holds stock.
       if (!(raw.item_type === "product" && batchId === null)) {
         let balanceQuery = supabase
@@ -669,7 +843,7 @@ export async function importOpeningStockBatch(
           .select("id")
           .eq("item_type", raw.item_type)
           .eq("item_id", itemId)
-          .eq("location_id", location.data.id)
+          .eq("location_id", locationId)
           .gt("on_hand", 0);
 
         if (batchId) {
@@ -702,7 +876,7 @@ export async function importOpeningStockBatch(
       }
 
       const { error } = await supabase.rpc("initialize_opening_stock", {
-        p_location_id: location.data.id,
+        p_location_id: locationId,
         p_item_type: raw.item_type,
         p_item_id: itemId,
         p_quantity: raw.quantity,
@@ -714,7 +888,16 @@ export async function importOpeningStockBatch(
       });
 
       if (error) {
-        pushResult(results, rowNumber, "error", error.message);
+        if (isDuplicateOpeningStockError(error)) {
+          pushResult(
+            results,
+            rowNumber,
+            "duplicate",
+            "Opening stock already exists for this item/location/batch.",
+          );
+        } else {
+          pushResult(results, rowNumber, "error", error.message);
+        }
         continue;
       }
 

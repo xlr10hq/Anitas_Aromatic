@@ -73,6 +73,10 @@ declare
   v_offer_discount        uuid;
   v_count                 integer;
   v_result                jsonb;
+  v_product_movement_id   uuid;
+  v_cleanup_distributor   uuid;
+  v_cleanup_location      uuid;
+  v_cleanup_location2     uuid;
   v_location_name         text;
   v_location_type         public.location_type;
   v_location_active       boolean;
@@ -332,6 +336,40 @@ begin
 
   raise notice 'PASS 13: product opening stock + batch created (50)';
 
+  v_product_movement_id := (v_result ->> 'stock_movement_id')::uuid;
+
+  -- Repeating the exact same slot must be rejected and must not double stock.
+  begin
+    perform public.initialize_opening_stock(
+      p_location_id  => v_main_office,
+      p_item_type    => 'product',
+      p_item_id      => v_single,
+      p_quantity     => 10,
+      p_batch_number => 'S3-BATCH-1',
+      p_expiry_date  => '2028-12-31',
+      p_batch_mrp    => 199.00
+    );
+
+    raise exception 'TEST FAILED: duplicate opening stock was accepted'
+      using errcode = '90117';
+  exception
+    when sqlstate '23505' then
+      raise notice 'PASS 13b: duplicate opening stock rejected (23505)';
+  end;
+
+  select on_hand into v_count
+  from public.stock_balances
+  where item_type = 'product'
+    and item_id = v_single
+    and location_id = v_main_office
+    and batch_id = v_batch_id;
+
+  if v_count is distinct from 50 then
+    raise exception 'TEST FAILED: duplicate opening stock changed on_hand to %', v_count;
+  end if;
+
+  raise notice 'PASS 13c: on_hand remained 50 after the rejected duplicate';
+
   -- pack_on_order kits cannot hold pre-assembled stock
   begin
     perform public.initialize_opening_stock(
@@ -435,6 +473,25 @@ begin
 
   raise notice 'PASS 18: packaging opening stock created at manufacturer location (100)';
 
+  -- The returned movement id must be the exact row, even with multiple
+  -- movements already in this transaction.
+  select count(*)
+  into v_count
+  from public.stock_movements
+  where id = v_product_movement_id
+    and item_type = 'product'
+    and item_id = v_single
+    and batch_id = v_batch_id
+    and location_id = v_main_office
+    and movement_type = 'opening_balance'
+    and quantity_change = 50;
+
+  if v_count <> 1 then
+    raise exception 'TEST FAILED: initialize_opening_stock returned the wrong movement id';
+  end if;
+
+  raise notice 'PASS 18b: returned stock_movement_id matches the exact inserted row';
+
   -- packaging may not carry batch fields
   begin
     perform public.initialize_opening_stock(
@@ -454,6 +511,48 @@ begin
       end if;
       raise notice 'PASS 19: packaging with batch fields rejected';
   end;
+
+  -- 7. Deleting a stock-free distributor also removes its consignment location
+  insert into public.buyers (company_name, buyer_type)
+  values ('S3 Cleanup Distributor', 'distributor')
+  returning id, linked_location_id
+  into v_cleanup_distributor, v_cleanup_location;
+
+  if v_cleanup_location is null then
+    raise exception 'TEST SETUP FAILED: cleanup distributor has no location';
+  end if;
+
+  delete from public.buyers where id = v_cleanup_distributor;
+
+  select count(*) into v_count
+  from public.storage_locations
+  where id = v_cleanup_location;
+
+  if v_count <> 0 then
+    raise exception 'TEST FAILED: consignment location was not deleted with its distributor';
+  end if;
+
+  raise notice 'PASS 19a: stock-free distributor deletion removed its location';
+
+  insert into public.buyers (company_name, buyer_type)
+  values ('S3 Cleanup Distributor', 'distributor')
+  returning linked_location_id into v_cleanup_location2;
+
+  if v_cleanup_location2 is null then
+    raise exception 'TEST FAILED: recreated distributor did not get a location';
+  end if;
+
+  select count(*) into v_count
+  from public.storage_locations
+  where name = 'S3 Cleanup Distributor'
+    and location_type = 'distributor'
+    and is_active = true;
+
+  if v_count <> 1 then
+    raise exception 'TEST FAILED: expected 1 active cleanup location, found %', v_count;
+  end if;
+
+  raise notice 'PASS 19b: recreating the distributor left exactly 1 active location';
 
   -- 5. Distributor deletion guard ------------------------------------------
   perform public.initialize_opening_stock(

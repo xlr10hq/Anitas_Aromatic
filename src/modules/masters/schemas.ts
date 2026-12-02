@@ -279,6 +279,7 @@ export type CreateProductInput = ProductInput & {
 export const createBuyerSchema = z
   .object({
     company_name: requiredText(200),
+    rupyz_customer_id: optionalText(120),
     buyer_type: buyerTypeSchema,
     gstin: optionalGstin,
     base_discount_pct: z.number().min(0, "Discount cannot be negative").max(100, "Discount cannot exceed 100").optional(),
