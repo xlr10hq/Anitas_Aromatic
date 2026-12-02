@@ -27,11 +27,35 @@ Custom ERP, multi-location stock ledger, procurement, and B2B CRM system for **A
 
 ## 3. Development Workflow & Conventions
 
-Follow the **3-Step Feature Loop** for every task (never bundle an entire module into one giant change):
+### Strict Parallel Ownership (Frontend vs. Backend)
 
-1. **Database Rule:** SQL migration (tables, constraints, indexes, RLS policies, Postgres functions).
-2. **Backend Function:** Next.js Server Action / route handler with Zod validation and typed responses.
-3. **BoardUI Screen:** Connect the UI component to the server action, keeping all reusable UI primitives inside `src/components/ui/`.
+The old full-stack "3-Step Feature Loop" is replaced by two parallel tracks with disjoint write permissions. The branch prefix (`frontend/`, `backend/`, `chore/`) decides which paths a PR may touch, and `.github/workflows/branch-scope-guard.yml` fails any PR that crosses the line.
+
+#### Frontend Track (`frontend/*` branches)
+
+**Allowed paths ONLY:** `src/app/**`, `src/components/**`, `src/lib/**` (excluding `src/lib/supabase/**`), `DESIGN.md`, `docs/FRONTEND_MAP.md`, and UI-only dependencies in `package.json` / `package-lock.json`.
+
+**Forbidden paths (read-only):** `supabase/**`, `src/modules/**`, `src/types/database.ts`, `src/lib/supabase/**`, `src/middleware.ts`, `docs/BACKEND_CONTRACT.md`.
+
+**Mandatory rules:**
+* Before building any UI screen, read `DESIGN.md`, `docs/FRONTEND_MAP.md`, and `docs/BACKEND_CONTRACT.md`.
+* NEVER create a SQL migration (e.g., `0009_*.sql`) or edit Server Actions/types to work around a missing field or action. STOP, log the missing requirement under "Open Backend Requests" in `docs/FRONTEND_MAP.md`, and hand it to the backend owner.
+* Update `docs/FRONTEND_MAP.md` before finishing every frontend sprint.
+
+#### Backend Track (`backend/*` branches)
+
+**Allowed paths ONLY:** `supabase/**`, `src/modules/**`, `src/types/database.ts`, `src/lib/supabase/**`, `src/middleware.ts`, `docs/BACKEND_CONTRACT.md`, and backend dependencies in `package.json` / `package-lock.json`.
+
+**Forbidden paths (read-only):** `src/app/**`, `src/components/**`, `DESIGN.md`, `docs/FRONTEND_MAP.md`.
+
+**Mandatory rules:**
+* Never edit already-merged SQL migrations — ship the change as a new numbered migration.
+* Place `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` and `REVOKE ALL ON TABLE ... FROM anon;` immediately after every `CREATE TABLE` in the same migration.
+* Update `docs/BACKEND_CONTRACT.md` before finishing every backend sprint.
+
+#### Shared / Chore Track (`chore/*` branches)
+
+Used only for explicit repo-wide config (`AGENTS.md`, `DESIGN.md`, `.github/**`, root config).
 
 ### Feature Module Isolation
 

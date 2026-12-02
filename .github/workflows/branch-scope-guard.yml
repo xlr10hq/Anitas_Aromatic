@@ -1,0 +1,107 @@
+name: Branch Scope Guard
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-scope-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope-guard:
+    name: Enforce frontend/backend path ownership
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch base branch
+        run: git fetch --no-tags origin "${{ github.base_ref }}"
+
+      - name: Check changed files against branch prefix
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+
+          BASE="origin/${BASE_REF}"
+          CHANGED="$(git diff --name-only "${BASE}...HEAD")"
+
+          if [ -z "${CHANGED}" ]; then
+            echo "No file changes detected against ${BASE}."
+            exit 0
+          fi
+
+          echo "Changed files:"
+          echo "${CHANGED}" | sed 's/^/  - /'
+
+          FRONTEND_FORBIDDEN='^(supabase/|src/modules/|src/types/database\.ts|src/lib/supabase/|src/middleware\.ts|docs/BACKEND_CONTRACT\.md)'
+          BACKEND_FORBIDDEN='^(src/app/|src/components/|DESIGN\.md|docs/FRONTEND_MAP\.md)'
+
+          case "${HEAD_REF}" in
+            frontend/*)
+              echo "Branch prefix 'frontend/' — backend paths are read-only."
+              VIOLATIONS="$(echo "${CHANGED}" | grep -E "${FRONTEND_FORBIDDEN}" || true)"
+
+              if [ -n "${VIOLATIONS}" ]; then
+                echo "::error::frontend/* branches may not modify backend-owned paths."
+                echo "Violating files:"
+                echo "${VIOLATIONS}" | sed 's/^/  ✗ /'
+                {
+                  echo "### Branch scope violation"
+                  echo ""
+                  echo "Branch \`${HEAD_REF}\` is a **frontend** branch but modified backend-owned paths:"
+                  echo ""
+                  echo "${VIOLATIONS}" | sed 's/^/- `/; s/$/`/'
+                  echo ""
+                  echo "Frontend branches may only touch: \`src/app/**\`, \`src/components/**\`, \`src/lib/**\` (excluding \`src/lib/supabase/**\`), \`DESIGN.md\`, \`docs/FRONTEND_MAP.md\`, and UI-only \`package.json\` / \`package-lock.json\` entries."
+                  echo ""
+                  echo "Log the missing field/action under **Open Backend Requests** in \`docs/FRONTEND_MAP.md\` and hand it to the backend owner."
+                } >> "${GITHUB_STEP_SUMMARY}"
+                exit 1
+              fi
+
+              echo "All changed files are inside the frontend allowlist."
+              ;;
+
+            backend/*)
+              echo "Branch prefix 'backend/' — frontend paths are read-only."
+              VIOLATIONS="$(echo "${CHANGED}" | grep -E "${BACKEND_FORBIDDEN}" || true)"
+
+              if [ -n "${VIOLATIONS}" ]; then
+                echo "::error::backend/* branches may not modify frontend-owned paths."
+                echo "Violating files:"
+                echo "${VIOLATIONS}" | sed 's/^/  ✗ /'
+                {
+                  echo "### Branch scope violation"
+                  echo ""
+                  echo "Branch \`${HEAD_REF}\` is a **backend** branch but modified frontend-owned paths:"
+                  echo ""
+                  echo "${VIOLATIONS}" | sed 's/^/- `/; s/$/`/'
+                  echo ""
+                  echo "Backend branches may only touch: \`supabase/**\`, \`src/modules/**\`, \`src/types/database.ts\`, \`src/lib/supabase/**\`, \`src/middleware.ts\`, \`docs/BACKEND_CONTRACT.md\`, and backend \`package.json\` / \`package-lock.json\` entries."
+                  echo ""
+                  echo "Publish the contract change in \`docs/BACKEND_CONTRACT.md\` so the frontend owner can wire the screen."
+                } >> "${GITHUB_STEP_SUMMARY}"
+                exit 1
+              fi
+
+              echo "All changed files are inside the backend allowlist."
+              ;;
+
+            chore/*)
+              echo "Branch prefix 'chore/' — repo-wide config changes are allowed."
+              ;;
+
+            *)
+              echo "::notice::Branch '${HEAD_REF}' does not use a frontend/, backend/ or chore/ prefix; no path scope is enforced."
+              ;;
+          esac
