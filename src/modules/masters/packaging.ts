@@ -1,5 +1,7 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
+
 import { createClient } from "@/lib/supabase/server";
 import { uuidSchema } from "@/types/database";
 
@@ -149,7 +151,13 @@ export async function createPackagingMaterial(
     return { data: null, error: error?.message ?? "Could not create packaging material." };
   }
 
-  return fetchPackagingMaterialById(supabase, created.id);
+  const result = await fetchPackagingMaterialById(supabase, created.id);
+
+  if (!result.error) {
+    revalidatePath("/masters/packaging");
+  }
+
+  return result;
 }
 
 export async function updatePackagingMaterial(
@@ -187,7 +195,13 @@ export async function updatePackagingMaterial(
     return { data: null, error: "Packaging material not found." };
   }
 
-  return fetchPackagingMaterialById(supabase, updated.id);
+  const result = await fetchPackagingMaterialById(supabase, updated.id);
+
+  if (!result.error) {
+    revalidatePath("/masters/packaging");
+  }
+
+  return result;
 }
 
 export async function togglePackagingMaterialActive(

@@ -1,5 +1,7 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
+
 import { createClient } from "@/lib/supabase/server";
 import { uuidSchema } from "@/types/database";
 
@@ -156,7 +158,17 @@ export async function createSupplier(
   }
 
   // Re-read so the auto-created location (trigger) is included.
-  return fetchSupplierById(supabase, created.id);
+  const result = await fetchSupplierById(supabase, created.id);
+
+  if (!result.error) {
+    // A manufacturer insert provisions a storage location; refresh both
+    // master routes so the new Factory Warehouse is visible immediately.
+    revalidatePath("/masters/locations");
+    revalidatePath("/masters/suppliers");
+    revalidatePath("/masters/packaging");
+  }
+
+  return result;
 }
 
 export async function updateSupplier(
@@ -194,7 +206,15 @@ export async function updateSupplier(
     return { data: null, error: "Supplier not found." };
   }
 
-  return fetchSupplierById(supabase, updated.id);
+  const result = await fetchSupplierById(supabase, updated.id);
+
+  if (!result.error) {
+    revalidatePath("/masters/locations");
+    revalidatePath("/masters/suppliers");
+    revalidatePath("/masters/packaging");
+  }
+
+  return result;
 }
 
 export async function toggleSupplierActive(

@@ -1,5 +1,7 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
+
 import { createClient } from "@/lib/supabase/server";
 import { uuidSchema, type StorageLocationRow } from "@/types/database";
 
@@ -76,6 +78,8 @@ export async function createStorageLocation(
     return { data: null, error: error.message };
   }
 
+  revalidatePath("/masters/locations");
+
   return { data, error: null };
 }
 
@@ -113,6 +117,8 @@ export async function updateStorageLocation(
   if (!data) {
     return { data: null, error: "Storage location not found." };
   }
+
+  revalidatePath("/masters/locations");
 
   return { data, error: null };
 }
