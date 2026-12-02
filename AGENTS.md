@@ -68,6 +68,14 @@ Organize server logic by domain under `src/modules/`:
 * `crm/` (distributor monthly claims, 30-day B2B reorder tracker)
 * `rupyz/` (Phase 2 — isolated adapter for client-side Excel importer & future API webhooks)
 
+### Strict Branch Naming Policy (Mandatory for CI Path Guard)
+Every branch MUST start with one of these three prefixes so `.github/workflows/branch-scope-guard.yml` (`Enforce frontend/backend path ownership`) actively enforces boundaries:
+- **Frontend work:** `frontend/sprint-N` (or `frontend/fix-<slug>` for standalone post-merge UI fixes)
+- **Backend work:** `backend/sprint-N` (or `backend/fix-<slug>` for standalone post-merge backend fixes)
+- **Repo-wide config/docs:** `chore/<slug>`
+
+**NEVER** create branches with generic prefixes like `fix/*`, `feat/*`, `hotfix/*`, or unprefixed names—GitHub Actions skips path-scope enforcement on unrecognized prefixes. For Greptile PR review fixes, always commit directly to the existing open `frontend/*` or `backend/*` PR branch instead of creating a new branch.
+
 ## 4. Core Domain Rules & Database Invariants
 
 * **Auto-Provisioned Storage Locations:**
