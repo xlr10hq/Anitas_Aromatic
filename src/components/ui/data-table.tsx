@@ -29,6 +29,8 @@ export interface DataTableFilter<T> {
   predicate: (row: T) => boolean;
 }
 
+export type DataTableTabVariant = "segmented" | "pills";
+
 export interface DataTableProps<T> {
   /** Screen-reader caption for the table. */
   label: string;
@@ -40,6 +42,8 @@ export interface DataTableProps<T> {
   searchPlaceholder?: string;
   tabs?: readonly DataTableTab<T>[];
   defaultTabId?: string;
+  /** `segmented` for grouped views, `pills` for single-select quick filters. */
+  tabVariant?: DataTableTabVariant;
   filters?: readonly DataTableFilter<T>[];
   emptyState: ReactNode;
   pageSize?: number;
@@ -62,6 +66,7 @@ export function DataTable<T>({
   searchPlaceholder = "Search",
   tabs,
   defaultTabId,
+  tabVariant = "segmented",
   filters,
   emptyState,
   pageSize = DEFAULT_PAGE_SIZE,
@@ -126,7 +131,11 @@ export function DataTable<T>({
           <div
             role="group"
             aria-label={`${label} segments`}
-            className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-control border border-hairline bg-canvas p-1"
+            className={cx(
+              tabVariant === "pills"
+                ? "flex w-fit max-w-full flex-wrap items-center gap-1.5"
+                : "inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-control border border-hairline bg-canvas p-1",
+            )}
           >
             {tabs.map((tab) => {
               const isActive = tab.id === activeTab?.id;
@@ -137,10 +146,20 @@ export function DataTable<T>({
                   aria-pressed={isActive}
                   onClick={() => selectTab(tab.id)}
                   className={cx(
-                    "whitespace-nowrap rounded-[6px] px-3 py-1.5 text-xs font-medium transition-colors",
-                    isActive
-                      ? "bg-elevated text-ink shadow-sm ring-1 ring-hairline"
-                      : "text-muted hover:text-ink",
+                    "whitespace-nowrap transition-colors",
+                    tabVariant === "pills"
+                      ? cx(
+                          "rounded-full border px-2.5 py-1 text-[11px] font-medium",
+                          isActive
+                            ? "border-ink/20 bg-elevated text-ink shadow-sm"
+                            : "border-hairline bg-surface text-muted hover:text-ink",
+                        )
+                      : cx(
+                          "rounded-[6px] px-3 py-1.5 text-xs font-medium",
+                          isActive
+                            ? "bg-elevated text-ink shadow-sm ring-1 ring-hairline"
+                            : "text-muted hover:text-ink",
+                        ),
                   )}
                 >
                   {tab.label}

@@ -134,11 +134,11 @@ export function SlideOverDrawer({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cx(
-          "animate-drawer-in absolute inset-y-0 end-0 flex w-full flex-col border-s border-hairline bg-surface shadow-drawer outline-none",
+          "animate-drawer-in absolute inset-y-0 end-0 flex w-full flex-col overflow-hidden rounded-s-card border-s border-hairline bg-surface shadow-drawer outline-none",
           SIZES[size],
         )}
       >
-        <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-hairline bg-surface px-6 py-4">
+        <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-hairline bg-surface/85 px-6 py-4 backdrop-blur-xl">
           <div className="min-w-0 space-y-1">
             {eyebrow ? (
               <p className="text-[11px] font-medium uppercase tracking-wider text-muted">{eyebrow}</p>
@@ -165,7 +165,7 @@ export function SlideOverDrawer({
         <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
 
         {footer ? (
-          <footer className="sticky bottom-0 z-10 flex items-center justify-end gap-2 border-t border-hairline bg-surface px-6 py-4">
+          <footer className="sticky bottom-0 z-10 flex items-center justify-end gap-2 border-t border-hairline bg-surface/85 px-6 py-4 backdrop-blur-xl">
             {footer}
           </footer>
         ) : null}
