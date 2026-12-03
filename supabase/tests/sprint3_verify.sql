@@ -634,6 +634,56 @@ begin
   end if;
 
   raise notice 'PASS 21: distributor remains after the blocked delete';
+
+  -- 8. Opening balances cannot bypass initialize_opening_stock() -------------
+  begin
+    perform public.exec_stock_movement(
+      p_item_type       => 'product',
+      p_item_id         => v_single,
+      p_batch_id        => v_batch_id,
+      p_location_id     => v_main_office,
+      p_movement_type   => 'opening_balance',
+      p_quantity_change => 1,
+      p_reference_id    => null,
+      p_notes           => 'Sprint 3 verify: direct opening balance',
+      p_user_id         => v_admin
+    );
+
+    raise exception 'TEST FAILED: admin posted opening_balance directly'
+      using errcode = '90118';
+  exception
+    when sqlstate '42501' then
+      if sqlerrm not ilike '%initialize_opening_stock%' then
+        raise exception 'TEST FAILED: unexpected error: %', sqlerrm using errcode = '90119';
+      end if;
+      raise notice 'PASS 22: direct opening_balance rejected for admin';
+  end;
+
+  -- Non-opening movements still work through the public RPC.
+  perform public.exec_stock_movement(
+    p_item_type       => 'product',
+    p_item_id         => v_single,
+    p_batch_id        => v_batch_id,
+    p_location_id     => v_main_office,
+    p_movement_type   => 'stock_in',
+    p_quantity_change => 1,
+    p_reference_id    => null,
+    p_notes           => 'Sprint 3 verify: stock_in',
+    p_user_id         => v_admin
+  );
+
+  select on_hand into v_count
+  from public.stock_balances
+  where item_type = 'product'
+    and item_id = v_single
+    and location_id = v_main_office
+    and batch_id = v_batch_id;
+
+  if v_count is distinct from 51 then
+    raise exception 'TEST FAILED: stock_in left on_hand at %', v_count;
+  end if;
+
+  raise notice 'PASS 23: stock_in still works through exec_stock_movement';
 end
 $$;
 
@@ -724,6 +774,26 @@ begin
   exception
     when sqlstate '42501' then
       raise notice 'PASS 26: editor blocked from initialize_opening_stock';
+  end;
+
+  begin
+    perform public.exec_stock_movement(
+      p_item_type       => 'packaging',
+      p_item_id         => v_material,
+      p_batch_id        => null,
+      p_location_id     => v_location,
+      p_movement_type   => 'opening_balance',
+      p_quantity_change => 1,
+      p_reference_id    => null,
+      p_notes           => 'Sprint 3 verify: editor direct opening balance',
+      p_user_id         => null
+    );
+
+    raise exception 'TEST FAILED: editor posted opening_balance directly'
+      using errcode = '90120';
+  exception
+    when sqlstate '42501' then
+      raise notice 'PASS 26b: editor direct opening_balance rejected';
   end;
 end
 $$;

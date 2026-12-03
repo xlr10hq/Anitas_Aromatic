@@ -226,6 +226,12 @@ as $$
 declare
   v_balance public.stock_balances;
 begin
+  -- Opening balances have their own admin-only, batch-aware entry point.
+  if p_movement_type = 'opening_balance' then
+    raise exception 'Opening balance movements must be created via initialize_opening_stock()'
+      using errcode = '42501';
+  end if;
+
   -- All validation, locking, balance updates and ledger writes live in the
   -- private helper. This wrapper keeps the original public API intact.
   perform public._exec_stock_movement_returning_id(
