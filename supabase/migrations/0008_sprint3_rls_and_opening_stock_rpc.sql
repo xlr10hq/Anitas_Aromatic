@@ -425,17 +425,8 @@ begin
         using errcode = '22023';
     end if;
 
-    v_effective_mrp := coalesce(p_batch_mrp, v_product.default_mrp)::numeric(10, 2);
-
-    if v_effective_mrp is null or v_effective_mrp <= 0 then
-      raise exception 'Batch MRP must be greater than zero' using errcode = '22023';
-    end if;
-
-    -- Concurrency-safe: create the batch if missing, then lock the existing row.
-    insert into public.batches (product_id, batch_number, mfg_date, expiry_date, batch_mrp)
-    values (p_item_id, v_batch_number, p_manufacture_date, p_expiry_date, v_effective_mrp)
-    on conflict (product_id, batch_number) do nothing;
-
+    -- Look for the batch BEFORE applying any MRP fallback. An existing batch
+    -- may already carry a positive MRP even when the product default_mrp is 0.
     select *
     into v_batch
     from public.batches
@@ -443,23 +434,59 @@ begin
       and batch_number = v_batch_number
     for share;
 
-    if not found then
-      raise exception 'Could not create or read batch %', v_batch_number
-        using errcode = 'P0001';
-    end if;
+    if found then
+      if v_batch.expiry_date is distinct from p_expiry_date then
+        raise exception 'Batch % already exists with expiry date % (requested %)',
+          v_batch_number, v_batch.expiry_date, p_expiry_date
+          using errcode = 'P0001';
+      end if;
 
-    if v_batch.expiry_date is distinct from p_expiry_date then
-      raise exception 'Batch % already exists with expiry date % (requested %)',
-        v_batch_number, v_batch.expiry_date, p_expiry_date
-        using errcode = 'P0001';
-    end if;
+      if p_batch_mrp is not null
+         and v_batch.batch_mrp is distinct from p_batch_mrp::numeric(10, 2)
+      then
+        raise exception 'Batch % already exists with MRP % (requested %)',
+          v_batch_number, v_batch.batch_mrp, p_batch_mrp
+          using errcode = 'P0001';
+      end if;
+    else
+      -- Brand-new batch: only here may the product default MRP be used.
+      v_effective_mrp := coalesce(p_batch_mrp, v_product.default_mrp)::numeric(10, 2);
 
-    if p_batch_mrp is not null
-       and v_batch.batch_mrp is distinct from p_batch_mrp::numeric(10, 2)
-    then
-      raise exception 'Batch % already exists with MRP % (requested %)',
-        v_batch_number, v_batch.batch_mrp, p_batch_mrp
-        using errcode = 'P0001';
+      if v_effective_mrp is null or v_effective_mrp <= 0 then
+        raise exception 'Batch MRP must be greater than zero' using errcode = '22023';
+      end if;
+
+      insert into public.batches (product_id, batch_number, mfg_date, expiry_date, batch_mrp)
+      values (p_item_id, v_batch_number, p_manufacture_date, p_expiry_date, v_effective_mrp)
+      on conflict (product_id, batch_number) do nothing;
+
+      select *
+      into v_batch
+      from public.batches
+      where product_id = p_item_id
+        and batch_number = v_batch_number
+      for share;
+
+      if not found then
+        raise exception 'Could not create or read batch %', v_batch_number
+          using errcode = 'P0001';
+      end if;
+
+      -- Re-validate after the race: a concurrent transaction may have created
+      -- the batch with different expiry/MRP.
+      if v_batch.expiry_date is distinct from p_expiry_date then
+        raise exception 'Batch % already exists with expiry date % (requested %)',
+          v_batch_number, v_batch.expiry_date, p_expiry_date
+          using errcode = 'P0001';
+      end if;
+
+      if p_batch_mrp is not null
+         and v_batch.batch_mrp is distinct from p_batch_mrp::numeric(10, 2)
+      then
+        raise exception 'Batch % already exists with MRP % (requested %)',
+          v_batch_number, v_batch.batch_mrp, p_batch_mrp
+          using errcode = 'P0001';
+      end if;
     end if;
 
     v_batch_id := v_batch.id;
@@ -505,15 +532,16 @@ begin
   );
 
   perform 1
-  from public.stock_balances
+  from public.stock_movements
   where location_id = p_location_id
     and item_type = p_item_type
     and item_id = p_item_id
     and batch_id is not distinct from v_batch_id
-    and on_hand > 0;
+    and movement_type = 'opening_balance'
+  limit 1;
 
   if found then
-    raise exception 'Opening stock already exists for this item, location, and batch'
+    raise exception 'Opening stock has already been initialized for this item, location, and batch'
       using errcode = '23505';
   end if;
 

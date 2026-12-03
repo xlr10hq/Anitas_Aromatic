@@ -78,6 +78,7 @@ function isDuplicateOpeningStockError(error: { code?: string; message: string })
   return (
     error.code === "23505" ||
     error.message.toLowerCase().includes("opening stock already exists") ||
+    error.message.toLowerCase().includes("has already been initialized") ||
     error.message.toLowerCase().includes("duplicate key value")
   );
 }
@@ -173,8 +174,6 @@ export async function importSuppliersBatch(
         continue;
       }
 
-      seenNames.add(nameKey);
-
       const existing = await supabase
         .from("suppliers")
         .select("id")
@@ -192,6 +191,7 @@ export async function importSuppliersBatch(
       }
 
       if (dryRun) {
+        seenNames.add(nameKey);
         pushResult(results, rowNumber, "valid", "Ready to import.");
         continue;
       }
@@ -203,6 +203,7 @@ export async function importSuppliersBatch(
         continue;
       }
 
+      seenNames.add(nameKey);
       pushResult(results, rowNumber, "imported", "Imported.");
     } catch (error) {
       pushResult(results, rowNumber, "error", toMessage(error));
@@ -283,8 +284,6 @@ export async function importPackagingBatch(
         continue;
       }
 
-      seenCodes.add(codeKey);
-
       const existing = await supabase
         .from("packaging_materials")
         .select("id")
@@ -302,6 +301,7 @@ export async function importPackagingBatch(
       }
 
       if (dryRun) {
+        seenCodes.add(codeKey);
         pushResult(results, rowNumber, "valid", "Ready to import.");
         continue;
       }
@@ -313,6 +313,7 @@ export async function importPackagingBatch(
         continue;
       }
 
+      seenCodes.add(codeKey);
       pushResult(results, rowNumber, "imported", "Imported.");
     } catch (error) {
       pushResult(results, rowNumber, "error", toMessage(error));
@@ -336,6 +337,7 @@ export async function importProductsBatch(
 
   const results: BulkRowResult[] = [];
   const seenSkus = new Set<string>();
+  const seenRupyzIds = new Set<string>();
   const dryRun = input.dryRun ?? false;
 
   for (const [index, raw] of input.rows.entries()) {
@@ -390,19 +392,25 @@ export async function importProductsBatch(
         continue;
       }
 
-      const skuKey = normalizeKey(parsed.data.sku_code);
+      // PostgreSQL uniqueness on products is exact/case-sensitive for both
+      // sku_code and rupyz_product_id (no lower() index), so match that here.
+      const skuKey = parsed.data.sku_code;
+      const rupyzId = parsed.data.rupyz_product_id ?? null;
 
-      if (seenSkus.has(skuKey)) {
-        pushResult(results, rowNumber, "duplicate", "SKU appears more than once in this batch.");
+      if (seenSkus.has(skuKey) || (rupyzId !== null && seenRupyzIds.has(rupyzId))) {
+        pushResult(
+          results,
+          rowNumber,
+          "duplicate",
+          "SKU or Rupyz product id appears more than once in this batch.",
+        );
         continue;
       }
-
-      seenSkus.add(skuKey);
 
       const existing = await supabase
         .from("products")
         .select("id")
-        .eq("sku_code", parsed.data.sku_code)
+        .eq("sku_code", skuKey)
         .maybeSingle();
 
       if (existing.error) {
@@ -415,7 +423,29 @@ export async function importProductsBatch(
         continue;
       }
 
+      if (rupyzId) {
+        const existingRupyz = await supabase
+          .from("products")
+          .select("id")
+          .eq("rupyz_product_id", rupyzId)
+          .maybeSingle();
+
+        if (existingRupyz.error) {
+          pushResult(results, rowNumber, "error", existingRupyz.error.message);
+          continue;
+        }
+
+        if (existingRupyz.data) {
+          pushResult(results, rowNumber, "duplicate", "Rupyz product id already exists.");
+          continue;
+        }
+      }
+
       if (dryRun) {
+        seenSkus.add(skuKey);
+        if (rupyzId) {
+          seenRupyzIds.add(rupyzId);
+        }
         pushResult(results, rowNumber, "valid", "Ready to import.");
         continue;
       }
@@ -444,6 +474,10 @@ export async function importProductsBatch(
         continue;
       }
 
+      seenSkus.add(skuKey);
+      if (rupyzId) {
+        seenRupyzIds.add(rupyzId);
+      }
       pushResult(results, rowNumber, "imported", "Imported.");
     } catch (error) {
       pushResult(results, rowNumber, "error", toMessage(error));
@@ -512,12 +546,6 @@ export async function importBuyersBatch(
         continue;
       }
 
-      seenCompanyNames.add(companyKey);
-
-      if (customerKey !== null) {
-        seenCustomerIds.add(customerKey);
-      }
-
       if (customerId) {
         const existingCustomer = await supabase
           .from("buyers")
@@ -553,6 +581,10 @@ export async function importBuyersBatch(
       }
 
       if (dryRun) {
+        seenCompanyNames.add(companyKey);
+        if (customerKey !== null) {
+          seenCustomerIds.add(customerKey);
+        }
         pushResult(results, rowNumber, "valid", "Ready to import.");
         continue;
       }
@@ -564,6 +596,10 @@ export async function importBuyersBatch(
         continue;
       }
 
+      seenCompanyNames.add(companyKey);
+      if (customerKey !== null) {
+        seenCustomerIds.add(customerKey);
+      }
       pushResult(results, rowNumber, "imported", "Imported.");
     } catch (error) {
       pushResult(results, rowNumber, "error", toMessage(error));
@@ -644,6 +680,9 @@ export async function importOpeningStockBatch(
       let manufactureDate: string | null = null;
       let expiryDate: string | null = null;
       let batchMrp: number | null = null;
+      let batchKey: string | null = null;
+      let newBatchExpiry: string | null = null;
+      let newBatchMrp: number | null = null;
 
       if (raw.item_type === "product") {
         const skuCode = cleanText(raw.sku_code);
@@ -703,7 +742,7 @@ export async function importOpeningStockBatch(
 
         itemId = product.data.id;
 
-        const batchKey = `${itemId}:${batchNumber}`;
+        batchKey = `${itemId}:${batchNumber}`;
         const existingBatch = await supabase
           .from("batches")
           .select("id, expiry_date, batch_mrp")
@@ -760,10 +799,8 @@ export async function importOpeningStockBatch(
             continue;
           }
 
-          seenBatches.set(batchKey, {
-            expiry: expiryDate,
-            mrp: Number(effectiveMrp),
-          });
+          newBatchExpiry = expiryDate;
+          newBatchMrp = Number(effectiveMrp);
 
           batchId = null;
         }
@@ -830,32 +867,33 @@ export async function importOpeningStockBatch(
         continue;
       }
 
-      seenSlots.add(slotKey);
-
-      // Duplicate = this exact item/location/batch already holds stock.
+      // Duplicate = this exact slot already has an opening_balance ledger row.
+      // Using the append-only ledger means a depleted (on_hand = 0) slot is
+      // still correctly rejected on re-import.
       if (!(raw.item_type === "product" && batchId === null)) {
-        let balanceQuery = supabase
-          .from("stock_balances")
+        let ledgerQuery = supabase
+          .from("stock_movements")
           .select("id")
           .eq("item_type", raw.item_type)
           .eq("item_id", itemId)
           .eq("location_id", locationId)
-          .gt("on_hand", 0);
+          .eq("movement_type", "opening_balance")
+          .limit(1);
 
         if (batchId) {
-          balanceQuery = balanceQuery.eq("batch_id", batchId);
+          ledgerQuery = ledgerQuery.eq("batch_id", batchId);
         } else {
-          balanceQuery = balanceQuery.is("batch_id", null);
+          ledgerQuery = ledgerQuery.is("batch_id", null);
         }
 
-        const balance = await balanceQuery.maybeSingle();
+        const ledger = await ledgerQuery.maybeSingle();
 
-        if (balance.error) {
-          pushResult(results, rowNumber, "error", balance.error.message);
+        if (ledger.error) {
+          pushResult(results, rowNumber, "error", ledger.error.message);
           continue;
         }
 
-        if (balance.data) {
+        if (ledger.data) {
           pushResult(
             results,
             rowNumber,
@@ -867,6 +905,10 @@ export async function importOpeningStockBatch(
       }
 
       if (dryRun) {
+        seenSlots.add(slotKey);
+        if (batchKey !== null && newBatchExpiry !== null && newBatchMrp !== null) {
+          seenBatches.set(batchKey, { expiry: newBatchExpiry, mrp: newBatchMrp });
+        }
         pushResult(results, rowNumber, "valid", "Ready to import.");
         continue;
       }
@@ -897,6 +939,10 @@ export async function importOpeningStockBatch(
         continue;
       }
 
+      seenSlots.add(slotKey);
+      if (batchKey !== null && newBatchExpiry !== null && newBatchMrp !== null) {
+        seenBatches.set(batchKey, { expiry: newBatchExpiry, mrp: newBatchMrp });
+      }
       pushResult(results, rowNumber, "imported", "Imported.");
     } catch (error) {
       pushResult(results, rowNumber, "error", toMessage(error));

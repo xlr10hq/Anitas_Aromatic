@@ -76,6 +76,10 @@ declare
   v_product_movement_id   uuid;
   v_mrp_product           uuid;
   v_batch_mrp             numeric;
+  v_deplete_product       uuid;
+  v_deplete_batch         uuid;
+  v_zero_product          uuid;
+  v_zero_batch            uuid;
   v_cleanup_distributor   uuid;
   v_cleanup_location      uuid;
   v_cleanup_location2     uuid;
@@ -372,6 +376,75 @@ begin
 
   raise notice 'PASS 13c: on_hand remained 50 after the rejected duplicate';
 
+  -- 6a. Depleting on_hand does not allow re-initializing opening stock -------
+  insert into public.products (sku_code, name, product_type, default_mrp)
+  values ('S3-DEPLETE-1', 'S3 Deplete Product', 'single_product', 100.00)
+  returning id into v_deplete_product;
+
+  v_result := public.initialize_opening_stock(
+    p_location_id  => v_main_office,
+    p_item_type    => 'product',
+    p_item_id      => v_deplete_product,
+    p_quantity     => 10,
+    p_batch_number => 'S3-DEPLETE-BATCH',
+    p_expiry_date  => '2028-09-30',
+    p_batch_mrp    => 100.00
+  );
+
+  v_deplete_batch := (v_result ->> 'batch_id')::uuid;
+
+  perform public.exec_stock_movement(
+    p_item_type       => 'product',
+    p_item_id         => v_deplete_product,
+    p_batch_id        => v_deplete_batch,
+    p_location_id     => v_main_office,
+    p_movement_type   => 'adjustment',
+    p_quantity_change => -10,
+    p_reference_id    => null,
+    p_notes           => 'Sprint 3 verify: deplete to zero',
+    p_user_id         => v_admin
+  );
+
+  select on_hand into v_count
+  from public.stock_balances
+  where item_type = 'product'
+    and item_id = v_deplete_product
+    and location_id = v_main_office
+    and batch_id = v_deplete_batch;
+
+  if v_count is distinct from 0 then
+    raise exception 'TEST SETUP FAILED: depletion left on_hand at %', v_count;
+  end if;
+
+  begin
+    perform public.initialize_opening_stock(
+      p_location_id  => v_main_office,
+      p_item_type    => 'product',
+      p_item_id      => v_deplete_product,
+      p_quantity     => 1,
+      p_batch_number => 'S3-DEPLETE-BATCH',
+      p_expiry_date  => '2028-09-30',
+      p_batch_mrp    => 100.00
+    );
+
+    raise exception 'TEST FAILED: depleted slot was re-initialized'
+      using errcode = '90121';
+  exception
+    when sqlstate '23505' then
+      raise notice 'PASS 13d: depleted slot still rejected as duplicate opening stock';
+  end;
+
+  select on_hand into v_count
+  from public.stock_balances
+  where item_type = 'product'
+    and item_id = v_deplete_product
+    and location_id = v_main_office
+    and batch_id = v_deplete_batch;
+
+  if v_count is distinct from 0 then
+    raise exception 'TEST FAILED: rejected re-init changed on_hand to %', v_count;
+  end if;
+
   -- pack_on_order kits cannot hold pre-assembled stock
   begin
     perform public.initialize_opening_stock(
@@ -494,6 +567,54 @@ begin
   end if;
 
   raise notice 'PASS 17b: omitted batch MRP inherited the existing batch price';
+
+  -- 6c. default_mrp = 0 must not block inheriting an existing batch MRP ------
+  insert into public.products (sku_code, name, product_type, default_mrp)
+  values ('S3-ZERO-MRP', 'S3 Zero MRP Product', 'single_product', 0)
+  returning id into v_zero_product;
+
+  v_result := public.initialize_opening_stock(
+    p_location_id  => v_main_office,
+    p_item_type    => 'product',
+    p_item_id      => v_zero_product,
+    p_quantity     => 4,
+    p_batch_number => 'S3-ZERO-BATCH',
+    p_expiry_date  => '2028-07-31',
+    p_batch_mrp    => 180.00
+  );
+
+  v_zero_batch := (v_result ->> 'batch_id')::uuid;
+
+  v_result := public.initialize_opening_stock(
+    p_location_id  => v_manufacturer_location,
+    p_item_type    => 'product',
+    p_item_id      => v_zero_product,
+    p_quantity     => 2,
+    p_batch_number => 'S3-ZERO-BATCH',
+    p_expiry_date  => '2028-07-31',
+    p_batch_mrp    => null
+  );
+
+  select batch_mrp into v_batch_mrp
+  from public.batches
+  where id = v_zero_batch;
+
+  if v_batch_mrp is distinct from 180.00 then
+    raise exception 'TEST FAILED: zero-MRP product batch MRP is % (expected 180)', v_batch_mrp;
+  end if;
+
+  select on_hand into v_count
+  from public.stock_balances
+  where item_type = 'product'
+    and item_id = v_zero_product
+    and location_id = v_manufacturer_location
+    and batch_id = v_zero_batch;
+
+  if v_count is distinct from 2 then
+    raise exception 'TEST FAILED: zero-MRP second location on_hand is %', v_count;
+  end if;
+
+  raise notice 'PASS 17c: default_mrp = 0 inherits the existing batch MRP';
 
   -- packaging at a manufacturer location, no batch
   v_result := public.initialize_opening_stock(
