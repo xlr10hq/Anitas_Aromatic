@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { BoxMinimalisticIcon, TagHorizontalIcon } from "@solar-icons/react/bold-duotone";
 import { MagnifierSlashIcon, PenIcon, AddIcon } from "@solar-icons/react/linear";
@@ -347,6 +347,15 @@ function PackagingDrawer({
   const [isActive, setIsActive] = useState(row?.is_active ?? true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+
+  const handleClose = useCallback(() => {
+    if (pendingRef.current) {
+      return;
+    }
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -354,13 +363,6 @@ function PackagingDrawer({
       mountedRef.current = false;
     };
   }, []);
-
-  function handleClose() {
-    if (pending) {
-      return;
-    }
-    onClose();
-  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

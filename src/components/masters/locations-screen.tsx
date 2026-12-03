@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   BuildingsIcon,
   FactoryIcon,
@@ -356,6 +356,15 @@ function LocationDrawer({ open, row, onClose, onSaved }: LocationDrawerProps) {
   const [isActive, setIsActive] = useState(row?.is_active ?? true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+
+  const handleClose = useCallback(() => {
+    if (pendingRef.current) {
+      return;
+    }
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -363,13 +372,6 @@ function LocationDrawer({ open, row, onClose, onSaved }: LocationDrawerProps) {
       mountedRef.current = false;
     };
   }, []);
-
-  function handleClose() {
-    if (pending) {
-      return;
-    }
-    onClose();
-  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

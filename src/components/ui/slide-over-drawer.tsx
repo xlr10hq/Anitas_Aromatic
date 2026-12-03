@@ -55,6 +55,14 @@ export function SlideOverDrawer({
   const titleId = useId();
   const descriptionId = useId();
 
+  // Callbacks/handlers that change identity on every parent render must not be
+  // dependencies of the focus effect: re-running it would steal focus back to
+  // the first field on every keystroke.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closeDisabledRef = useRef(closeDisabled);
+  closeDisabledRef.current = closeDisabled;
+
   useEffect(() => {
     setMounted(true);
   }, []);
@@ -80,12 +88,12 @@ export function SlideOverDrawer({
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        if (closeDisabled) {
+        if (closeDisabledRef.current) {
           event.preventDefault();
           return;
         }
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -120,7 +128,9 @@ export function SlideOverDrawer({
       document.body.style.paddingInlineEnd = paddingInlineEnd;
       previouslyFocused?.focus();
     };
-  }, [open, onClose, closeDisabled]);
+    // Intentionally only `open`: initial focus/scroll-lock runs on open, not on
+    // every parent render. Latest handlers are read from refs above.
+  }, [open]);
 
   if (!mounted || !open) {
     return null;
