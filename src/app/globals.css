@@ -101,11 +101,14 @@
   --color-status-critical-soft: var(--status-critical-soft);
   --color-status-critical-line: var(--status-critical-line);
 
-  --radius-card: 12px;
-  --radius-control: 8px;
+  /* Hierarchical radii (DESIGN.md §4): 16px surfaces, 12px tiles, 10px controls. */
+  --radius-card: 16px;
+  --radius-control: 10px;
+  --radius-lg: 10px;
 
-  --font-sans: "Inter", "Geist Sans", "Geist", ui-sans-serif, system-ui,
-    -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-sans: var(--font-plus-jakarta), "Plus Jakarta Sans", ui-sans-serif,
+    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
 
   --shadow-drawer: var(--panel-shadow);
 }

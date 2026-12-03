@@ -1,6 +1,6 @@
 "use client";
 
-import { PackagePlus } from "lucide-react";
+import { ClipboardAddIcon } from "@solar-icons/react/linear";
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -35,7 +35,7 @@ export function QuickReceiveDrawer({ open, onClose }: QuickReceiveDrawerProps) {
       }
     >
       <EmptyState
-        icon={PackagePlus}
+        icon={ClipboardAddIcon}
         title="GRN capture is not connected yet"
         description="Received quantity, damaged quantity, wastage, batch number, expiry date and batch MRP will be captured here once the procurement server action lands."
       />

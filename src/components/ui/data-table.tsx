@@ -1,7 +1,12 @@
 "use client";
 
 import { useMemo, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import {
+  AltArrowLeftIcon,
+  AltArrowRightIcon,
+  CloseCircleIcon,
+  MagnifierIcon,
+} from "@solar-icons/react/linear";
 
 import { cx } from "@/lib/cx";
 
@@ -29,6 +34,8 @@ export interface DataTableFilter<T> {
   predicate: (row: T) => boolean;
 }
 
+export type DataTableTabVariant = "segmented" | "pills";
+
 export interface DataTableProps<T> {
   /** Screen-reader caption for the table. */
   label: string;
@@ -40,6 +47,8 @@ export interface DataTableProps<T> {
   searchPlaceholder?: string;
   tabs?: readonly DataTableTab<T>[];
   defaultTabId?: string;
+  /** `segmented` for grouped views, `pills` for single-select quick filters. */
+  tabVariant?: DataTableTabVariant;
   filters?: readonly DataTableFilter<T>[];
   emptyState: ReactNode;
   pageSize?: number;
@@ -62,6 +71,7 @@ export function DataTable<T>({
   searchPlaceholder = "Search",
   tabs,
   defaultTabId,
+  tabVariant = "segmented",
   filters,
   emptyState,
   pageSize = DEFAULT_PAGE_SIZE,
@@ -126,7 +136,11 @@ export function DataTable<T>({
           <div
             role="group"
             aria-label={`${label} segments`}
-            className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-control border border-hairline bg-canvas p-1"
+            className={cx(
+              "flex w-fit max-w-full flex-wrap items-center gap-1.5",
+              tabVariant === "segmented" &&
+                "rounded-full border border-hairline bg-canvas p-1",
+            )}
           >
             {tabs.map((tab) => {
               const isActive = tab.id === activeTab?.id;
@@ -137,10 +151,19 @@ export function DataTable<T>({
                   aria-pressed={isActive}
                   onClick={() => selectTab(tab.id)}
                   className={cx(
-                    "whitespace-nowrap rounded-[6px] px-3 py-1.5 text-xs font-medium transition-colors",
-                    isActive
-                      ? "bg-elevated text-ink shadow-sm ring-1 ring-hairline"
-                      : "text-muted hover:text-ink",
+                    "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                    tabVariant === "pills"
+                      ? cx(
+                          "border",
+                          isActive
+                            ? "border-ink/20 bg-elevated text-ink shadow-sm"
+                            : "border-hairline bg-surface text-muted hover:text-ink",
+                        )
+                      : cx(
+                          isActive
+                            ? "bg-elevated text-ink shadow-sm"
+                            : "text-muted hover:text-ink",
+                        ),
                   )}
                 >
                   {tab.label}
@@ -153,9 +176,10 @@ export function DataTable<T>({
         <div className="flex flex-wrap items-center gap-2">
           {getSearchText ? (
             <div className="relative min-w-[220px] flex-1">
-              <Search
+              <MagnifierIcon
                 aria-hidden="true"
-                className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted"
+                size={16}
+                className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-muted"
               />
               <input
                 type="search"
@@ -163,7 +187,7 @@ export function DataTable<T>({
                 onChange={(event) => updateQuery(event.target.value)}
                 placeholder={searchPlaceholder}
                 aria-label={searchPlaceholder}
-                className="h-8 w-full rounded-control border border-hairline bg-canvas ps-9 pe-8 text-xs text-ink placeholder:text-muted focus:border-ink/30 focus-visible:outline-none"
+                className="h-9 w-full rounded-control border border-hairline bg-canvas ps-9 pe-8 text-[13px] text-ink placeholder:text-muted focus:border-ink/30 focus-visible:outline-none"
               />
               {query ? (
                 <button
@@ -172,7 +196,7 @@ export function DataTable<T>({
                   aria-label="Clear search"
                   className="absolute end-2 top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded-full text-muted hover:bg-elevated hover:text-ink"
                 >
-                  <X aria-hidden="true" className="size-3" />
+                  <CloseCircleIcon aria-hidden="true" size={14} />
                 </button>
               ) : null}
             </div>
@@ -205,7 +229,7 @@ export function DataTable<T>({
       </div>
 
       <div className={cx("overflow-auto", maxHeightClassName)}>
-        <table className="w-full min-w-[760px] border-collapse text-sm">
+        <table className="w-full min-w-[760px] border-collapse text-[13px]">
           <caption className="sr-only">{label}</caption>
           <thead className="sticky top-0 z-10 bg-surface">
             <tr className="border-b border-hairline">
@@ -241,7 +265,7 @@ export function DataTable<T>({
                     <td
                       key={column.id}
                       className={cx(
-                        "whitespace-nowrap px-4 py-3 text-ink",
+                        "whitespace-nowrap px-4 py-3 text-[13px] text-ink",
                         column.align === "end" && "tnum text-end",
                         column.className,
                       )}
@@ -268,7 +292,7 @@ export function DataTable<T>({
             aria-label="Previous page"
             className="grid size-7 place-items-center rounded-control border border-hairline text-muted transition-colors hover:text-ink disabled:opacity-40"
           >
-            <ChevronLeft aria-hidden="true" className="size-3.5" />
+            <AltArrowLeftIcon aria-hidden="true" size={14} />
           </button>
           <span className="tnum px-1 text-[11px] text-muted">
             Page {currentPage} of {pageCount}
@@ -280,7 +304,7 @@ export function DataTable<T>({
             aria-label="Next page"
             className="grid size-7 place-items-center rounded-control border border-hairline text-muted transition-colors hover:text-ink disabled:opacity-40"
           >
-            <ChevronRight aria-hidden="true" className="size-3.5" />
+            <AltArrowRightIcon aria-hidden="true" size={14} />
           </button>
         </div>
       </div>

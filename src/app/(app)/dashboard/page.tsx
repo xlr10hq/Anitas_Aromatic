@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Activity, ArrowUpRight } from "lucide-react";
+import { ArrowRightUpIcon, PulseIcon } from "@solar-icons/react/linear";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -33,16 +33,17 @@ export default function DashboardPage() {
                 >
                   <span
                     aria-hidden="true"
-                    className="grid size-8 shrink-0 place-items-center rounded-control border border-hairline bg-canvas text-muted transition-colors group-hover:text-ink"
+                    className="grid size-8 shrink-0 place-items-center rounded-lg bg-canvas text-muted transition-colors group-hover:text-ink"
                   >
-                    <entry.icon className="size-4" />
+                    <entry.icon size={16} />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1 text-xs font-medium text-ink">
                       {entry.label}
-                      <ArrowUpRight
+                      <ArrowRightUpIcon
                         aria-hidden="true"
-                        className="size-3 text-muted opacity-0 transition-opacity group-hover:opacity-100"
+                        size={14}
+                        className="text-muted opacity-0 transition-opacity group-hover:opacity-100"
                       />
                     </span>
                     <span className="mt-0.5 block text-[11px] leading-4 text-muted">
@@ -89,7 +90,7 @@ export default function DashboardPage() {
               </h2>
             </div>
             <EmptyState
-              icon={Activity}
+              icon={PulseIcon}
               title="Nothing recorded yet"
               description="Stock movements, purchase orders and dispatches will stream here once the ledger and modules are connected."
               className="py-8"

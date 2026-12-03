@@ -1,7 +1,7 @@
 import { cx } from "@/lib/cx";
 
-/** The three operational signal tones allowed by AGENTS.md §5. */
-export type StatusTone = "healthy" | "warning" | "critical";
+/** Operational signal tones allowed by DESIGN.md §6. */
+export type StatusTone = "healthy" | "warning" | "critical" | "neutral";
 
 export interface StatusPillProps {
   tone: StatusTone;
@@ -21,6 +21,10 @@ const TONES: Record<StatusTone, { container: string; dot: string }> = {
   critical: {
     container: "bg-status-critical-soft text-status-critical border-status-critical-line",
     dot: "bg-status-critical",
+  },
+  neutral: {
+    container: "bg-canvas text-muted border-hairline",
+    dot: "bg-muted",
   },
 };
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { Boxes } from "lucide-react";
+import { BoxMinimalisticIcon } from "@solar-icons/react/linear";
 
 import { PageHeader } from "@/components/layout/page-header";
 import {
@@ -94,7 +94,7 @@ export default function InventoryPage() {
         filters={filters}
         emptyState={
           <EmptyState
-            icon={Boxes}
+            icon={BoxMinimalisticIcon}
             title="No stock balances yet"
             description="Balances appear only after a GRN is posted through Gate 2. Sprint 0 ships no seeded or demo rows."
           />

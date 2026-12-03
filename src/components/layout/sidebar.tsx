@@ -1,14 +1,20 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { PackagePlus, X } from "lucide-react";
+import {
+  AltArrowDownIcon,
+  ClipboardAddIcon,
+  CloseIcon,
+  MagnifierIcon,
+  MapPointIcon,
+} from "@solar-icons/react/linear";
 
-import { Button } from "@/components/ui/button";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { cx } from "@/lib/cx";
-import { LOCATION_TAGS, PRIMARY_NAV } from "@/lib/navigation";
+import { PRIMARY_NAV, WORKSPACES } from "@/lib/navigation";
 import type { UserRole } from "@/types/database";
 
 export interface SidebarUser {
@@ -22,6 +28,7 @@ export interface SidebarProps {
   onClose: () => void;
   user: SidebarUser;
   onQuickReceive: () => void;
+  onOpenSearch: () => void;
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -39,9 +46,43 @@ function getInitials(name: string): string {
     .join("");
 }
 
-export function Sidebar({ open, onClose, user, onQuickReceive }: SidebarProps) {
+/**
+ * BoardUI rail: 2x3 module tile grid, quick actions, and the split account
+ * switcher (profile popover + 44px theme toggle) from DESIGN.md §5.
+ */
+export function Sidebar({ open, onClose, user, onQuickReceive, onOpenSearch }: SidebarProps) {
   const pathname = usePathname();
   const initials = getInitials(user.fullName);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!accountOpen) {
+      return;
+    }
+
+    function handlePointerDown(event: MouseEvent) {
+      if (!accountRef.current?.contains(event.target as Node)) {
+        setAccountOpen(false);
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setAccountOpen(false);
+      }
+    }
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [accountOpen]);
+
+  const activeLocation = WORKSPACES[0];
 
   return (
     <>
@@ -56,92 +97,148 @@ export function Sidebar({ open, onClose, user, onQuickReceive }: SidebarProps) {
       <aside
         data-open={open}
         aria-label="Primary navigation"
-        className="sidebar-panel fixed inset-y-0 start-0 z-50 flex w-64 flex-col border-e border-hairline bg-sidebar lg:z-30"
+        className="sidebar-panel fixed inset-y-0 start-0 z-50 flex w-[268px] flex-col border-e border-hairline bg-sidebar lg:z-30"
       >
-        <div className="flex h-14 shrink-0 items-center gap-2 border-b border-hairline px-4">
+        <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-hairline px-4">
           <span
             aria-hidden="true"
-            className="grid size-7 shrink-0 place-items-center rounded-control border border-hairline bg-elevated text-[11px] font-semibold tracking-wide text-ink"
+            className="grid size-8 shrink-0 place-items-center rounded-xl bg-action text-[11px] font-semibold tracking-wide text-action-ink"
           >
             {initials}
           </span>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-semibold text-ink">Anita&apos;s Aromatics</p>
-            <p className="truncate text-[10px] uppercase tracking-wider text-muted">
-              ERP · Inventory · CRM
-            </p>
+            <p className="truncate text-[13px] font-medium text-ink">Anita&apos;s Aromatics</p>
+            <p className="truncate text-[11px] text-muted">ERP · Inventory · CRM</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close navigation"
-            className="grid size-7 place-items-center rounded-control text-muted transition-colors hover:bg-elevated hover:text-ink lg:hidden"
+            className="grid size-7 place-items-center rounded-lg text-muted transition-colors hover:bg-elevated hover:text-ink lg:hidden"
           >
-            <X aria-hidden="true" className="size-4" />
+            <CloseIcon aria-hidden="true" size={16} />
           </button>
         </div>
 
-        <nav aria-label="Modules" className="flex-1 overflow-y-auto px-2.5 py-3">
-          <ul className="space-y-0.5">
-            {PRIMARY_NAV.map((item) => {
-              const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
-              const Icon = item.icon;
+        <div className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
+          <nav aria-label="Modules">
+            <p className="px-1 pb-2 text-[11px] font-medium uppercase tracking-wider text-muted">
+              Modules
+            </p>
+            <ul className="grid grid-cols-3 gap-1.5">
+              {PRIMARY_NAV.map((item) => {
+                const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                const Icon = item.icon;
 
-              return (
-                <li key={item.href}>
-                  <Link
-                    href={item.href}
-                    onClick={onClose}
-                    aria-current={isActive ? "page" : undefined}
-                    className={cx(
-                      "flex items-center gap-2.5 rounded-control px-2.5 py-2 text-xs font-medium transition-colors",
-                      isActive
-                        ? "bg-elevated text-ink shadow-sm ring-1 ring-hairline"
-                        : "text-muted hover:bg-elevated hover:text-ink",
-                    )}
-                  >
-                    <Icon aria-hidden="true" className="size-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
+                return (
+                  <li key={item.href}>
+                    <Link
+                      href={item.href}
+                      onClick={onClose}
+                      aria-current={isActive ? "page" : undefined}
+                      className={cx(
+                        "flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-xl px-1.5 py-2.5 text-center transition-colors",
+                        isActive
+                          ? "bg-action text-action-ink"
+                          : "bg-surface text-muted hover:bg-elevated hover:text-ink",
+                      )}
+                    >
+                      <Icon aria-hidden="true" size={20} />
+                      <span className="text-[11px] font-medium leading-3.5">
+                        {item.tileLabel}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
 
-        <div className="shrink-0 space-y-3 border-t border-hairline p-3">
-          <ul aria-label="Active locations" className="flex flex-wrap gap-1">
-            {LOCATION_TAGS.map((tag) => (
-              <li
-                key={tag}
-                className="inline-flex items-center gap-1 rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] text-muted"
-              >
-                <span aria-hidden="true" className="size-1 rounded-full bg-muted" />
-                {tag}
+          <div>
+            <p className="px-1 pb-2 text-[11px] font-medium uppercase tracking-wider text-muted">
+              Quick actions
+            </p>
+            <ul className="space-y-0.5">
+              <li>
+                <button
+                  type="button"
+                  onClick={onQuickReceive}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-start text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-ink"
+                >
+                  <ClipboardAddIcon aria-hidden="true" size={16} className="shrink-0" />
+                  <span className="truncate">Quick Receive</span>
+                </button>
               </li>
-            ))}
-          </ul>
-
-          <Button fullWidth size="sm" leadingIcon={PackagePlus} onClick={onQuickReceive}>
-            Quick Receive (Log New GRN)
-          </Button>
-
-          <div className="flex items-center gap-2 rounded-control border border-hairline bg-surface p-2">
-            <span
-              aria-hidden="true"
-              className="grid size-7 shrink-0 place-items-center rounded-full border border-hairline bg-elevated text-[10px] font-semibold text-ink"
-            >
-              {initials}
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[11px] font-medium text-ink">{user.fullName}</p>
-              <p className="truncate text-[10px] text-muted">
-                {user.jobTitle} · {ROLE_LABELS[user.role]}
-              </p>
-            </div>
-            <ThemeToggle />
-            <SignOutButton />
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenSearch}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-start text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-ink"
+                >
+                  <MagnifierIcon aria-hidden="true" size={16} className="shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">Search</span>
+                  <kbd className="rounded-lg bg-canvas px-1.5 py-0.5 text-[10px] text-muted">
+                    /
+                  </kbd>
+                </button>
+              </li>
+            </ul>
           </div>
+        </div>
+
+        <div className="flex shrink-0 items-stretch gap-2 border-t border-hairline p-3">
+          <div ref={accountRef} className="relative min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setAccountOpen((current) => !current)}
+              aria-haspopup="menu"
+              aria-expanded={accountOpen}
+              className="flex w-full items-center gap-2 rounded-xl bg-surface px-2 py-1.5 text-start transition-colors hover:bg-elevated"
+            >
+              <span
+                aria-hidden="true"
+                className="grid size-8 shrink-0 place-items-center rounded-full bg-elevated text-[11px] font-semibold text-ink"
+              >
+                {initials}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-medium leading-4 text-ink">
+                  {user.fullName}
+                </span>
+                <span className="block truncate text-[11px] leading-4 text-muted">
+                  {user.jobTitle} · {ROLE_LABELS[user.role]}
+                </span>
+              </span>
+              <AltArrowDownIcon aria-hidden="true" size={16} className="shrink-0 text-muted" />
+            </button>
+
+            {accountOpen ? (
+              <div
+                role="menu"
+                aria-label="Account"
+                className="animate-pop-in absolute bottom-full start-0 z-40 mb-2 w-full overflow-hidden rounded-xl border border-hairline bg-surface p-1 shadow-drawer"
+              >
+                <p className="px-2.5 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wider text-muted">
+                  Active location
+                </p>
+                <div className="flex items-center gap-2 rounded-lg px-2.5 py-2">
+                  <MapPointIcon aria-hidden="true" size={16} className="shrink-0 text-muted" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium text-ink">
+                      {activeLocation.label}
+                    </span>
+                    <span className="block truncate text-[11px] text-muted">
+                      {activeLocation.detail}
+                    </span>
+                  </span>
+                </div>
+                <div className="my-1 h-px bg-hairline" />
+                <SignOutButton variant="menu" />
+              </div>
+            ) : null}
+          </div>
+
+          <ThemeToggle />
         </div>
       </aside>
     </>

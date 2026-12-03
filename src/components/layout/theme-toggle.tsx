@@ -1,6 +1,6 @@
 "use client";
 
-import { Moon, Sun } from "lucide-react";
+import { MoonIcon, SunIcon } from "@solar-icons/react/linear";
 
 import { toggleTheme } from "@/lib/theme";
 
@@ -16,10 +16,10 @@ export function ThemeToggle() {
       onClick={() => toggleTheme()}
       aria-label="Toggle light and dark theme"
       title="Toggle theme"
-      className="grid size-8 shrink-0 place-items-center rounded-control border border-hairline bg-surface text-muted transition-colors hover:text-ink"
+      className="grid size-11 shrink-0 place-items-center rounded-xl bg-surface text-muted transition-colors hover:bg-elevated hover:text-ink"
     >
-      <Moon aria-hidden="true" className="size-4 dark:hidden" />
-      <Sun aria-hidden="true" className="hidden size-4 dark:block" />
+      <MoonIcon aria-hidden="true" size={20} className="dark:hidden" />
+      <SunIcon aria-hidden="true" size={20} className="hidden dark:block" />
     </button>
   );
 }
