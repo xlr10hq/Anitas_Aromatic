@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
-import { CornerDownLeft, Search } from "lucide-react";
+import {
+  ArrowRightIcon,
+  MagnifierIcon,
+} from "@solar-icons/react/linear";
 
 import { cx } from "@/lib/cx";
 import { PRIMARY_NAV } from "@/lib/navigation";
@@ -88,7 +91,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         className="animate-pop-in relative w-full max-w-xl overflow-hidden rounded-card border border-hairline bg-surface shadow-drawer"
       >
         <div className="flex items-center gap-2.5 border-b border-hairline px-4">
-          <Search aria-hidden="true" className="size-4 shrink-0 text-muted" />
+          <MagnifierIcon aria-hidden="true" size={16} className="shrink-0 text-muted" />
           <input
             ref={inputRef}
             type="text"
@@ -140,13 +143,13 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
                       isActive ? "bg-elevated" : "hover:bg-elevated",
                     )}
                   >
-                    <item.icon aria-hidden="true" className="size-4 shrink-0 text-muted" />
+                    <item.icon aria-hidden="true" size={16} className="shrink-0 text-muted" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-medium text-ink">{item.label}</span>
                       <span className="block truncate text-[11px] text-muted">{item.description}</span>
                     </span>
                     {isActive ? (
-                      <CornerDownLeft aria-hidden="true" className="size-3.5 shrink-0 text-muted" />
+                      <ArrowRightIcon aria-hidden="true" size={14} className="shrink-0 text-muted" />
                     ) : null}
                   </button>
                 </li>

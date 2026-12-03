@@ -1,9 +1,9 @@
-import type { LucideIcon } from "lucide-react";
+import type { Icon } from "@solar-icons/react/lib/types";
 
 import { EmptyState } from "@/components/ui/empty-state";
 
 export interface ModulePlaceholderProps {
-  icon: LucideIcon;
+  icon: Icon;
   title: string;
   description: string;
 }

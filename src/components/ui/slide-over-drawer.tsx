@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { CloseIcon } from "@solar-icons/react/linear";
 
 import { cx } from "@/lib/cx";
 
@@ -20,6 +20,8 @@ export type DrawerSize = "md" | "lg";
 export interface SlideOverDrawerProps {
   open: boolean;
   onClose: () => void;
+  /** Blocks Escape, backdrop and the close button while a save is in flight. */
+  closeDisabled?: boolean;
   title: string;
   description?: string;
   eyebrow?: string;
@@ -40,6 +42,7 @@ const SIZES: Record<DrawerSize, string> = {
 export function SlideOverDrawer({
   open,
   onClose,
+  closeDisabled = false,
   title,
   description,
   eyebrow,
@@ -51,6 +54,14 @@ export function SlideOverDrawer({
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const descriptionId = useId();
+
+  // Callbacks/handlers that change identity on every parent render must not be
+  // dependencies of the focus effect: re-running it would steal focus back to
+  // the first field on every keystroke.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closeDisabledRef = useRef(closeDisabled);
+  closeDisabledRef.current = closeDisabled;
 
   useEffect(() => {
     setMounted(true);
@@ -77,8 +88,12 @@ export function SlideOverDrawer({
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        if (closeDisabledRef.current) {
+          event.preventDefault();
+          return;
+        }
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -113,7 +128,9 @@ export function SlideOverDrawer({
       document.body.style.paddingInlineEnd = paddingInlineEnd;
       previouslyFocused?.focus();
     };
-  }, [open, onClose]);
+    // Intentionally only `open`: initial focus/scroll-lock runs on open, not on
+    // every parent render. Latest handlers are read from refs above.
+  }, [open]);
 
   if (!mounted || !open) {
     return null;
@@ -124,7 +141,11 @@ export function SlideOverDrawer({
       <div
         aria-hidden="true"
         className="animate-overlay-in absolute inset-0 bg-scrim backdrop-blur-sm"
-        onMouseDown={onClose}
+        onMouseDown={() => {
+          if (!closeDisabled) {
+            onClose();
+          }
+        }}
       />
       <div
         ref={panelRef}
@@ -134,11 +155,11 @@ export function SlideOverDrawer({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cx(
-          "animate-drawer-in absolute inset-y-0 end-0 flex w-full flex-col border-s border-hairline bg-surface shadow-drawer outline-none",
+          "animate-drawer-in absolute inset-y-2 end-2 flex w-[calc(100%-1rem)] flex-col overflow-hidden rounded-2xl border border-hairline bg-surface shadow-drawer outline-none",
           SIZES[size],
         )}
       >
-        <header className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-hairline bg-surface px-6 py-4">
+        <header className="sticky top-0 z-10 flex items-start justify-between gap-4 rounded-t-2xl border-b border-hairline bg-surface/85 px-6 py-4 backdrop-blur-xl">
           <div className="min-w-0 space-y-1">
             {eyebrow ? (
               <p className="text-[11px] font-medium uppercase tracking-wider text-muted">{eyebrow}</p>
@@ -154,18 +175,23 @@ export function SlideOverDrawer({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (!closeDisabled) {
+                onClose();
+              }
+            }}
+            disabled={closeDisabled}
             aria-label="Close panel"
-            className="-me-2 grid size-8 shrink-0 place-items-center rounded-control text-muted transition-colors hover:bg-elevated hover:text-ink"
+            className="-me-2 grid size-8 shrink-0 place-items-center rounded-control text-muted transition-colors hover:bg-elevated hover:text-ink disabled:pointer-events-none disabled:opacity-40"
           >
-            <X aria-hidden="true" className="size-4" />
+            <CloseIcon aria-hidden="true" size={16} />
           </button>
         </header>
 
         <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
 
         {footer ? (
-          <footer className="sticky bottom-0 z-10 flex items-center justify-end gap-2 border-t border-hairline bg-surface px-6 py-4">
+          <footer className="sticky bottom-0 z-10 flex items-center justify-end gap-2 rounded-b-2xl border-t border-hairline bg-surface/85 px-6 py-4 backdrop-blur-xl">
             {footer}
           </footer>
         ) : null}

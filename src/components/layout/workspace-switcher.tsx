@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, MapPin } from "lucide-react";
+import { AltArrowDownIcon, CheckCircleIcon, MapPointIcon } from "@solar-icons/react/linear";
 
 import { cx } from "@/lib/cx";
 import { WORKSPACES } from "@/lib/navigation";
@@ -50,13 +50,14 @@ export function WorkspaceSwitcher() {
         onClick={() => setOpen((current) => !current)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="flex items-center gap-2 rounded-control border border-hairline bg-surface px-2.5 py-1.5 text-xs text-ink transition-colors hover:bg-elevated"
+        className="flex items-center gap-2 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-xs text-ink transition-colors hover:bg-elevated"
       >
-        <MapPin aria-hidden="true" className="size-3.5 text-muted" />
+        <MapPointIcon aria-hidden="true" size={16} className="text-muted" />
         <span className="max-w-[10rem] truncate font-medium">{active.label}</span>
-        <ChevronDown
+        <AltArrowDownIcon
           aria-hidden="true"
-          className={cx("size-3.5 text-muted transition-transform", open && "rotate-180")}
+          size={16}
+          className={cx("text-muted transition-transform", open && "rotate-180")}
         />
       </button>
 
@@ -64,7 +65,7 @@ export function WorkspaceSwitcher() {
         <div
           role="menu"
           aria-label="Switch workspace"
-          className="animate-pop-in absolute start-0 top-full z-40 mt-2 w-64 overflow-hidden rounded-card border border-hairline bg-surface p-1 shadow-drawer"
+          className="animate-pop-in absolute start-0 top-full z-40 mt-2 w-64 overflow-hidden rounded-xl border border-hairline bg-surface p-1 shadow-drawer"
         >
           <p className="px-2.5 py-2 text-[10px] font-medium uppercase tracking-wider text-muted">
             Workspace
@@ -88,7 +89,7 @@ export function WorkspaceSwitcher() {
                   <span className="block truncate text-[11px] text-muted">{workspace.detail}</span>
                 </span>
                 {isActive ? (
-                  <Check aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-ink" />
+                  <CheckCircleIcon aria-hidden="true" size={16} className="mt-0.5 shrink-0 text-ink" />
                 ) : null}
               </button>
             );

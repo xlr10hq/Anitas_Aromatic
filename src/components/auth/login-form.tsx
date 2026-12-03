@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Eye, EyeOff, LogIn } from "lucide-react";
+import { EyeClosedIcon, EyeIcon, LoginIcon } from "@solar-icons/react/linear";
 
 import { Button } from "@/components/ui/button";
 import { cx } from "@/lib/cx";
@@ -80,7 +80,7 @@ export function LoginForm({ nextPath }: LoginFormProps) {
           value={email}
           onChange={(event) => setEmail(event.target.value)}
           placeholder="name@anitasaromatics.com"
-          className="h-9 w-full rounded-control border border-hairline bg-surface px-3 text-sm text-ink placeholder:text-muted focus:border-ink/30 focus-visible:outline-none"
+          className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 text-[13px] text-ink placeholder:text-muted focus:border-ink/30 focus-visible:outline-none"
         />
       </div>
 
@@ -98,19 +98,19 @@ export function LoginForm({ nextPath }: LoginFormProps) {
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             placeholder="••••••••"
-            className="h-9 w-full rounded-control border border-hairline bg-surface px-3 pe-10 text-sm text-ink placeholder:text-muted focus:border-ink/30 focus-visible:outline-none"
+            className="h-9 w-full rounded-lg border border-hairline bg-surface px-3 pe-10 text-[13px] text-ink placeholder:text-muted focus:border-ink/30 focus-visible:outline-none"
           />
           <button
             type="button"
             onClick={() => setShowPassword((current) => !current)}
             aria-label={showPassword ? "Hide password" : "Show password"}
             aria-pressed={showPassword}
-            className="absolute end-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-control text-muted transition-colors hover:bg-elevated hover:text-ink"
+            className="absolute end-1.5 top-1/2 grid size-7 -translate-y-1/2 place-items-center rounded-lg text-muted transition-colors hover:bg-elevated hover:text-ink"
           >
             {showPassword ? (
-              <EyeOff aria-hidden="true" className="size-4" />
+              <EyeClosedIcon aria-hidden="true" size={16} />
             ) : (
-              <Eye aria-hidden="true" className="size-4" />
+              <EyeIcon aria-hidden="true" size={16} />
             )}
           </button>
         </div>
@@ -120,14 +120,14 @@ export function LoginForm({ nextPath }: LoginFormProps) {
         <p
           role="alert"
           className={cx(
-            "rounded-control border border-status-critical-line bg-status-critical-soft px-3 py-2 text-xs leading-5 text-status-critical",
+            "rounded-lg border border-status-critical-line bg-status-critical-soft px-3 py-2 text-xs leading-5 text-status-critical",
           )}
         >
           {error}
         </p>
       ) : null}
 
-      <Button type="submit" fullWidth leadingIcon={LogIn} disabled={pending}>
+      <Button type="submit" fullWidth leadingIcon={LoginIcon} disabled={pending}>
         {pending ? "Signing in…" : "Sign in"}
       </Button>
     </form>
