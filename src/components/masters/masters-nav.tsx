@@ -24,10 +24,10 @@ const ITEMS: readonly MastersNavItem[] = [
   { href: "/masters/locations", label: "Storage Locations", icon: MapPointIcon },
   { href: "/masters/suppliers", label: "Suppliers", icon: TruckIcon },
   { href: "/masters/packaging", label: "Packaging Materials", icon: TagHorizontalIcon },
+  { href: "/masters/products", label: "Products", icon: BoxIcon },
 ];
 
 const UPCOMING: readonly { label: string; icon: Icon }[] = [
-  { label: "Products", icon: BoxIcon },
   { label: "Buyers", icon: UsersGroupRoundedIcon },
   { label: "Offers", icon: TicketIcon },
 ];

@@ -18,11 +18,17 @@
 | `/masters/locations` | `src/app/(app)/masters/locations/page.tsx` | **Live** — `listStorageLocations`, create/update/toggle, type tabs + active-only filter, card grid |
 | `/masters/suppliers` | `src/app/(app)/masters/suppliers/page.tsx` | **Live** — `listSuppliers`, create/update/toggle, category tabs, search; viewer sees access-restricted state |
 | `/masters/packaging` | `src/app/(app)/masters/packaging/page.tsx` | **Live** — `listPackagingMaterials`, create/update/toggle, category chips, linked supplier column |
-| `/masters/products` | — | Upcoming (Sprint 2) — disabled chip in masters sub-nav |
+| `/masters/products` | `src/app/(app)/masters/products/page.tsx` | **Live** — `listProducts`, `getProductDetail`, `createProduct`, `updateProduct`, `toggleProductActive`, `replaceProductPackagingLinks`, `replaceKitComponents`; type tabs with counts, SKU/name search, active-only filter; create/edit drawer with packaging BOM + conditional combo-kit configurator; `loading.tsx` skeleton |
 | `/masters/buyers` | — | Upcoming (Sprint 3) — disabled chip in masters sub-nav |
 | `/masters/offers` | — | Upcoming (Sprint 3) — disabled chip in masters sub-nav |
 
 `src/app/(app)/layout.tsx` guards every `(app)` route via `auth.getUser()` and redirects to `/login`. `src/lib/masters-access.ts` re-reads the caller's `users.role` on each masters page to decide which controls render; RLS remains the source of truth.
+
+**Sprint 2 (Products) contract notes**
+- The screen uses the contract's real names, not the brief's shorthand: `product_type` is `single_product` | `kit_only_item` | `combo_kit`, BOM rows use `qty_per_unit` and kit rows use `qty_per_kit`.
+- Product writes are `requireAdmin` + RLS admin-only, so Edit/Deactivate/Add render for `admin` only. Editors see the read-only table (their supplier RLS grant still resolves the manufacturer name); viewers see it without supplier names.
+- `updateProduct` covers core fields only. The drawer therefore compares the loaded `ProductDetail` against the form and only calls `replaceProductPackagingLinks` / `replaceKitComponents` when a section actually changed; downgrading away from `combo_kit` clears children first, while the parent is still a combo kit.
+- `is_sold_separately` is locked off for `kit_only_item` (the database rejects the reverse). Switching type away from `combo_kit` clears `kit_packing_mode` and the component rows before submit.
 
 ## 2. Shared UI Primitives & Layout Components
 
@@ -36,17 +42,19 @@
 - `status-pill.tsx` — `StatusPill`: `tone` (`healthy|warning|critical|neutral`), `label`
 
 **`src/components/masters/`**
-- `masters-nav.tsx` — `MastersNav`: segmented sub-navigation + disabled Sprint 2–3 directory chips
+- `masters-nav.tsx` — `MastersNav`: segmented sub-navigation (Locations, Suppliers, Packaging Materials, Products) + disabled Sprint 3 directory chips
 - `locations-screen.tsx` — `LocationsScreen`: `initialRows`, `initialError`, `canManage`
 - `suppliers-screen.tsx` — `SuppliersScreen`: `initialRows`, `initialError`, `canManage`, `canReadSuppliers`
 - `packaging-screen.tsx` — `PackagingScreen`: `initialRows`, `initialSuppliers`, `initialSupplierError`, `initialError`, `canManage`
+- `products-screen.tsx` — `ProductsScreen`: `initialRows`, `initialError`, `packagingMaterials`, `packagingError`, `manufacturers`, `manufacturerError`, `canManage`; segmented type tabs with counts, active-only filter, Edit/Activate/Deactivate for admins
+- `product-drawer.tsx` — `ProductDrawer`: `open`, `productId` (`null` = create), `packagingMaterials`, `packagingError`, `manufacturers`, `manufacturerError`, `setOptions`, `onClose`, `onSaved`; hydrates edit via `getProductDetail`, BOM repeater with duplicate-select guards, conditional combo-kit packing-mode cards + component repeater, client Zod validation against `createProductSchema` / `updateProductSchema`
 - `badges.tsx` — `MasterBadge` (neutral category pill), `ActiveIndicator` (StatusPill)
 - `access-restricted.tsx` — `MastersAccessRestricted`: RLS-denied empty state
 
 Both tables and drawers lock dismissal while a save is in flight (`closeDisabled`), and every server-action result is passed through `formatMasterError` before rendering.
 
 **`src/lib/`**
-- `masters.ts` — enum labels/options and `DD MMM YYYY` formatting used by the three masters screens
+- `masters.ts` — enum labels/options for locations, suppliers, packaging and products (`PRODUCT_TYPE_*`, `KIT_PACKING_MODE_*`), `formatInr` (`₹1,299.00`) and `DD MMM YYYY` formatting used by the four masters screens
 - `masters-access.ts` — `getMastersAccess()` role gate for masters pages
 - `format-master-error.ts` — `formatMasterError(rawError, fallback)`: strips raw PostgREST/SQL detail and maps duplicate/reference/RLS/network failures to safe copy
 - `navigation.ts` — the six module tiles
@@ -61,7 +69,7 @@ Both tables and drawers lock dismissal while a save is in flight (`closeDisabled
 - `quick-receive-drawer.tsx` — `QuickReceiveDrawer`: `open`, `onClose` (GRN form not wired)
 - `theme-toggle.tsx`, `workspace-switcher.tsx` — no props
 
-`src/lib/masters.ts` holds the enum labels/options and `DD MMM YYYY` formatting used by all three masters screens. `src/lib/navigation.ts` owns the six module tiles.
+`src/lib/masters.ts` holds the enum labels/options, `formatInr` and `DD MMM YYYY` formatting used by all four masters screens. `src/lib/navigation.ts` owns the six module tiles.
 
 Reuse these before creating anything new.
 ## 3. Open Backend Requests
@@ -70,5 +78,7 @@ Log gaps here instead of editing backend files. Hand the row to the backend owne
 
 | Date | Route | Missing Field / Action | Status |
 | :--- | :--- | :--- | :--- |
+| 2026-12-04 | `/masters/products` | `updateProduct` accepts core fields only, so an edit writes core → BOM → kit as three separate calls. A failure after the core update succeeds can leave the BOM or kit children stale. Needed: an atomic `update_product_with_links(...)` RPC/action that also takes optional `packaging_links` / `kit_components` (the create path already has `create_product_with_links`). | Open |
+| 2026-12-04 | `/masters/products` | Product writes are `requireAdmin` + RLS admin-only, but the Sprint 2 brief assumed `editor` could edit products. Confirm the intended write role: grant editors product writes, or keep the screen admin-only (current behaviour). | Open |
 | 2026-12-03 | `/masters/packaging` | `listPackagingMaterials()` has no aggregated `on_hand` balance, so the Reorder Alert Level column shows the configured threshold only. Needed: `on_hand` (summed per `packaging_material_id` across channels) to map Healthy `>= reorder_point` → `healthy`, below → `warning`, `0` → `critical`. | Open |
 | 2026-12-03 | `src/modules/masters/*` | `locations.ts`, `packaging.ts`, `suppliers.ts` and `auth.ts` still return raw PostgREST `error.message` strings (table/constraint/RLS text). The frontend now sanitizes them with `formatMasterError`, but the server actions should return safe, structured errors in the next backend sprint. | Open |
