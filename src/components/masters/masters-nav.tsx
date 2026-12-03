@@ -39,7 +39,7 @@ export function MastersNav() {
   return (
     <nav
       aria-label="Masters sections"
-      className="flex w-full max-w-full flex-wrap items-center gap-1 overflow-x-auto rounded-full border border-hairline bg-surface p-1"
+      className="inline-flex max-w-full items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-hairline bg-surface p-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {ITEMS.map((item) => {
         const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -51,7 +51,7 @@ export function MastersNav() {
             href={item.href}
             aria-current={isActive ? "page" : undefined}
             className={cx(
-              "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+              "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors",
               isActive
                 ? "bg-action text-action-ink"
                 : "text-muted hover:bg-elevated hover:text-ink",
@@ -71,7 +71,7 @@ export function MastersNav() {
             key={item.label}
             aria-disabled="true"
             title="Arrives in a later masters sprint"
-            className="inline-flex cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium text-muted"
+            className="inline-flex shrink-0 cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium text-muted"
           >
             <IconComponent aria-hidden="true" size={16} />
             {item.label}

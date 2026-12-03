@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   BuildingsIcon,
   FactoryIcon,
@@ -17,6 +17,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { FormField, SelectInput, TextInput, ToggleField } from "@/components/ui/form-controls";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { SlideOverDrawer } from "@/components/ui/slide-over-drawer";
+import { formatMasterError } from "@/lib/format-master-error";
 import {
   formatLeadTime,
   SUPPLIER_TYPE_LABELS,
@@ -206,18 +207,26 @@ export function SuppliersScreen({
     setNotice(null);
     setActionError(null);
 
-    const result = await toggleSupplierActive(row.id, !row.is_active);
+    try {
+      const result = await toggleSupplierActive(row.id, !row.is_active);
 
-    if (result.error || !result.data) {
-      setActionError(result.error ?? "Could not change the supplier status.");
+      if (result.error || !result.data) {
+        setActionError(
+          formatMasterError(result.error, "Could not change the supplier status. Please try again."),
+        );
+        return;
+      }
+
+      const saved = result.data;
+      setRows((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+      setNotice(saved.is_active ? "Supplier activated." : "Supplier deactivated.");
+    } catch (error) {
+      setActionError(
+        formatMasterError(error, "Could not change the supplier status. Please try again."),
+      );
+    } finally {
       setPendingToggleId(null);
-      return;
     }
-
-    const saved = result.data;
-    setRows((current) => current.map((item) => (item.id === saved.id ? saved : item)));
-    setNotice(saved.is_active ? "Supplier activated." : "Supplier deactivated.");
-    setPendingToggleId(null);
   }
 
   const emptyState =
@@ -330,6 +339,8 @@ function SupplierDrawer({ open, row, onClose, onSaved }: SupplierDrawerProps) {
   const activeId = useId();
   const isEdit = row !== null;
   const typeLocked = row?.supplier_type === "manufacturer";
+  const mountedRef = useRef(true);
+  const savedRef = useRef(false);
 
   const [name, setName] = useState(row?.name ?? "");
   const [supplierType, setSupplierType] = useState<SupplierType>(
@@ -345,6 +356,20 @@ function SupplierDrawer({ open, row, onClose, onSaved }: SupplierDrawerProps) {
   const [isActive, setIsActive] = useState(row?.is_active ?? true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  function handleClose() {
+    if (pending) {
+      return;
+    }
+    onClose();
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -379,15 +404,23 @@ function SupplierDrawer({ open, row, onClose, onSaved }: SupplierDrawerProps) {
     try {
       const result = row ? await updateSupplier(row.id, input) : await createSupplier(input);
 
+      if (!mountedRef.current || savedRef.current) {
+        return;
+      }
+
       if (result.error || !result.data) {
-        setError(result.error ?? "Could not save the supplier.");
+        setError(formatMasterError(result.error, "Could not save the supplier. Please try again."));
         setPending(false);
         return;
       }
 
+      savedRef.current = true;
       onSaved(result.data, row ? "edit" : "create");
-    } catch {
-      setError("Something went wrong while saving. Please try again.");
+    } catch (cause) {
+      if (!mountedRef.current || savedRef.current) {
+        return;
+      }
+      setError(formatMasterError(cause, "Could not save the supplier. Please try again."));
       setPending(false);
     }
   }
@@ -395,7 +428,8 @@ function SupplierDrawer({ open, row, onClose, onSaved }: SupplierDrawerProps) {
   return (
     <SlideOverDrawer
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
+      closeDisabled={pending}
       size="md"
       eyebrow="Masters · Suppliers"
       title={isEdit ? "Edit supplier" : "Add supplier"}
@@ -406,7 +440,7 @@ function SupplierDrawer({ open, row, onClose, onSaved }: SupplierDrawerProps) {
       }
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={pending}>
+          <Button variant="secondary" onClick={handleClose} disabled={pending}>
             Cancel
           </Button>
           <Button type="submit" form={formId} disabled={pending}>

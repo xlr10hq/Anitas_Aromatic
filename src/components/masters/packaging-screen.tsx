@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { BoxMinimalisticIcon, TagHorizontalIcon } from "@solar-icons/react/bold-duotone";
 import { MagnifierSlashIcon, PenIcon, AddIcon } from "@solar-icons/react/linear";
@@ -14,6 +14,7 @@ import { FormField, SelectInput, TextInput, ToggleField } from "@/components/ui/
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { SlideOverDrawer } from "@/components/ui/slide-over-drawer";
 import { StatusPill } from "@/components/ui/status-pill";
+import { formatMasterError } from "@/lib/format-master-error";
 import {
   PACKAGING_CATEGORY_LABELS,
   PACKAGING_CATEGORY_OPTIONS,
@@ -53,6 +54,8 @@ function getSearchText(row: PackagingMaterialListItem): string {
 export interface PackagingScreenProps {
   initialRows: PackagingMaterialListItem[];
   initialSuppliers: SupplierListItem[];
+  /** Sanitized message when the supplier picker list failed to load. */
+  initialSupplierError: string | null;
   initialError: string | null;
   canManage: boolean;
 }
@@ -65,11 +68,13 @@ type DrawerState =
 export function PackagingScreen({
   initialRows,
   initialSuppliers,
+  initialSupplierError,
   initialError,
   canManage,
 }: PackagingScreenProps) {
   const [rows, setRows] = useState(initialRows);
   const [suppliers] = useState(initialSuppliers);
+  const [supplierError] = useState(initialSupplierError);
   const [error, setError] = useState(initialError);
   const [notice, setNotice] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerState>(null);
@@ -191,18 +196,32 @@ export function PackagingScreen({
     setNotice(null);
     setActionError(null);
 
-    const result = await togglePackagingMaterialActive(row.id, !row.is_active);
+    try {
+      const result = await togglePackagingMaterialActive(row.id, !row.is_active);
 
-    if (result.error || !result.data) {
-      setActionError(result.error ?? "Could not change the packaging material status.");
+      if (result.error || !result.data) {
+        setActionError(
+          formatMasterError(
+            result.error,
+            "Could not change the packaging material status. Please try again.",
+          ),
+        );
+        return;
+      }
+
+      const saved = result.data;
+      setRows((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+      setNotice(saved.is_active ? "Packaging material activated." : "Packaging material deactivated.");
+    } catch (error) {
+      setActionError(
+        formatMasterError(
+          error,
+          "Could not change the packaging material status. Please try again.",
+        ),
+      );
+    } finally {
       setPendingToggleId(null);
-      return;
     }
-
-    const saved = result.data;
-    setRows((current) => current.map((item) => (item.id === saved.id ? saved : item)));
-    setNotice(saved.is_active ? "Packaging material activated." : "Packaging material deactivated.");
-    setPendingToggleId(null);
   }
 
   const emptyState =
@@ -255,6 +274,13 @@ export function PackagingScreen({
         </InlineNotice>
       ) : null}
 
+      {supplierError ? (
+        <InlineNotice tone="warning" title="Supplier list unavailable">
+          {supplierError} You can still edit packaging records, but the primary supplier picker
+          may be incomplete.
+        </InlineNotice>
+      ) : null}
+
       <DataTable
         label="Packaging materials"
         columns={columns}
@@ -274,6 +300,7 @@ export function PackagingScreen({
           open
           row={drawer.mode === "edit" ? drawer.row : null}
           suppliers={suppliers}
+          supplierError={supplierError}
           onClose={() => setDrawer(null)}
           onSaved={handleSaved}
         />
@@ -286,11 +313,19 @@ interface PackagingDrawerProps {
   open: boolean;
   row: PackagingMaterialListItem | null;
   suppliers: SupplierListItem[];
+  supplierError: string | null;
   onClose: () => void;
   onSaved: (row: PackagingMaterialListItem, mode: "create" | "edit") => void;
 }
 
-function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDrawerProps) {
+function PackagingDrawer({
+  open,
+  row,
+  suppliers,
+  supplierError,
+  onClose,
+  onSaved,
+}: PackagingDrawerProps) {
   const formId = useId();
   const codeId = useId();
   const nameId = useId();
@@ -300,6 +335,8 @@ function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDr
   const supplierId = useId();
   const activeId = useId();
   const isEdit = row !== null;
+  const mountedRef = useRef(true);
+  const savedRef = useRef(false);
 
   const [packagingCode, setPackagingCode] = useState(row?.packaging_code ?? "");
   const [name, setName] = useState(row?.name ?? "");
@@ -310,6 +347,20 @@ function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDr
   const [isActive, setIsActive] = useState(row?.is_active ?? true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  function handleClose() {
+    if (pending) {
+      return;
+    }
+    onClose();
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -350,15 +401,30 @@ function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDr
         ? await updatePackagingMaterial(row.id, input)
         : await createPackagingMaterial(input);
 
+      if (!mountedRef.current || savedRef.current) {
+        return;
+      }
+
       if (result.error || !result.data) {
-        setError(result.error ?? "Could not save the packaging material.");
+        setError(
+          formatMasterError(
+            result.error,
+            "Could not save the packaging material. Please try again.",
+          ),
+        );
         setPending(false);
         return;
       }
 
+      savedRef.current = true;
       onSaved(result.data, row ? "edit" : "create");
-    } catch {
-      setError("Something went wrong while saving. Please try again.");
+    } catch (cause) {
+      if (!mountedRef.current || savedRef.current) {
+        return;
+      }
+      setError(
+        formatMasterError(cause, "Could not save the packaging material. Please try again."),
+      );
       setPending(false);
     }
   }
@@ -366,7 +432,8 @@ function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDr
   return (
     <SlideOverDrawer
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
+      closeDisabled={pending}
       size="md"
       eyebrow="Masters · Packaging"
       title={isEdit ? "Edit packaging material" : "Add packaging material"}
@@ -377,7 +444,7 @@ function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDr
       }
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={pending}>
+          <Button variant="secondary" onClick={handleClose} disabled={pending}>
             Cancel
           </Button>
           <Button type="submit" form={formId} disabled={pending}>
@@ -390,6 +457,12 @@ function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDr
         {error ? (
           <InlineNotice tone="critical" title="Could not save">
             {error}
+          </InlineNotice>
+        ) : null}
+
+        {supplierError ? (
+          <InlineNotice tone="warning" title="Supplier list unavailable">
+            {supplierError} The primary supplier picker may be incomplete until suppliers load.
           </InlineNotice>
         ) : null}
 
@@ -461,9 +534,11 @@ function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDr
           label="Primary supplier"
           htmlFor={supplierId}
           hint={
-            suppliers.length === 0
-              ? "No suppliers available yet."
-              : "Used as the default supplier for reorder suggestions."
+            supplierError
+              ? "Supplier list could not be loaded; try again after the next refresh."
+              : suppliers.length === 0
+                ? "No suppliers available yet."
+                : "Used as the default supplier for reorder suggestions."
           }
         >
           <SelectInput
@@ -480,7 +555,7 @@ function PackagingDrawer({ open, row, suppliers, onClose, onSaved }: PackagingDr
           </SelectInput>
         </FormField>
 
-        {suppliers.length === 0 ? (
+        {!supplierError && suppliers.length === 0 ? (
           <div className="flex items-start gap-2.5 rounded-lg bg-canvas px-3 py-2.5">
             <BoxMinimalisticIcon aria-hidden="true" size={16} className="mt-0.5 shrink-0 text-muted" />
             <p className="text-[11px] leading-5 text-muted">

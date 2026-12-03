@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   BuildingsIcon,
   FactoryIcon,
@@ -23,6 +23,7 @@ import {
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { SlideOverDrawer } from "@/components/ui/slide-over-drawer";
 import { cx } from "@/lib/cx";
+import { formatMasterError } from "@/lib/format-master-error";
 import {
   formatDate,
   LOCATION_TYPE_LABELS,
@@ -107,18 +108,29 @@ export function LocationsScreen({ initialRows, initialError, canManage }: Locati
     setNotice(null);
     setActionError(null);
 
-    const result = await toggleStorageLocationActive(row.id, !row.is_active);
+    try {
+      const result = await toggleStorageLocationActive(row.id, !row.is_active);
 
-    if (result.error || !result.data) {
-      setActionError(result.error ?? "Could not change the location status.");
+      if (result.error || !result.data) {
+        setActionError(
+          formatMasterError(
+            result.error,
+            "Could not change the location status. Please try again.",
+          ),
+        );
+        return;
+      }
+
+      const saved = result.data;
+      setRows((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+      setNotice(saved.is_active ? "Storage location activated." : "Storage location deactivated.");
+    } catch (error) {
+      setActionError(
+        formatMasterError(error, "Could not change the location status. Please try again."),
+      );
+    } finally {
       setPendingToggleId(null);
-      return;
     }
-
-    const saved = result.data;
-    setRows((current) => current.map((item) => (item.id === saved.id ? saved : item)));
-    setNotice(saved.is_active ? "Storage location activated." : "Storage location deactivated.");
-    setPendingToggleId(null);
   }
 
   return (
@@ -153,7 +165,7 @@ export function LocationsScreen({ initialRows, initialError, canManage }: Locati
         <div
           role="group"
           aria-label="Filter by location type"
-          className="flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full border border-hairline bg-surface p-1"
+          className="inline-flex max-w-full items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full border border-hairline bg-surface p-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           {TYPE_TABS.map((tab) => {
             const isActive = tab.id === activeTabId;
@@ -164,7 +176,7 @@ export function LocationsScreen({ initialRows, initialError, canManage }: Locati
                 aria-pressed={isActive}
                 onClick={() => setActiveTabId(tab.id)}
                 className={cx(
-                  "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                  "shrink-0 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors",
                   isActive
                     ? "bg-action text-action-ink"
                     : "text-muted hover:bg-elevated hover:text-ink",
@@ -176,7 +188,7 @@ export function LocationsScreen({ initialRows, initialError, canManage }: Locati
           })}
         </div>
 
-        <label className="flex cursor-pointer select-none items-center gap-2 rounded-full border border-hairline bg-surface px-3 py-1.5 text-[11px] font-medium text-muted">
+        <label className="flex shrink-0 cursor-pointer select-none items-center gap-2 rounded-full border border-hairline bg-surface px-3 py-1.5 text-[11px] font-medium text-muted">
           <input
             type="checkbox"
             checked={activeOnly}
@@ -332,6 +344,8 @@ function LocationDrawer({ open, row, onClose, onSaved }: LocationDrawerProps) {
   const addressId = useId();
   const activeId = useId();
   const isEdit = row !== null;
+  const mountedRef = useRef(true);
+  const savedRef = useRef(false);
 
   const [name, setName] = useState(row?.name ?? "");
   const [locationType, setLocationType] = useState<LocationType>(
@@ -342,6 +356,20 @@ function LocationDrawer({ open, row, onClose, onSaved }: LocationDrawerProps) {
   const [isActive, setIsActive] = useState(row?.is_active ?? true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  function handleClose() {
+    if (pending) {
+      return;
+    }
+    onClose();
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -367,15 +395,30 @@ function LocationDrawer({ open, row, onClose, onSaved }: LocationDrawerProps) {
         ? await updateStorageLocation(row.id, input)
         : await createStorageLocation(input);
 
+      if (!mountedRef.current || savedRef.current) {
+        return;
+      }
+
       if (result.error || !result.data) {
-        setError(result.error ?? "Could not save the storage location.");
+        setError(
+          formatMasterError(
+            result.error,
+            "Could not save the storage location. Please try again.",
+          ),
+        );
         setPending(false);
         return;
       }
 
+      savedRef.current = true;
       onSaved(result.data, row ? "edit" : "create");
-    } catch {
-      setError("Something went wrong while saving. Please try again.");
+    } catch (cause) {
+      if (!mountedRef.current || savedRef.current) {
+        return;
+      }
+      setError(
+        formatMasterError(cause, "Could not save the storage location. Please try again."),
+      );
       setPending(false);
     }
   }
@@ -383,7 +426,8 @@ function LocationDrawer({ open, row, onClose, onSaved }: LocationDrawerProps) {
   return (
     <SlideOverDrawer
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
+      closeDisabled={pending}
       size="md"
       eyebrow="Masters · Locations"
       title={isEdit ? "Edit storage location" : "Add storage location"}
@@ -394,7 +438,7 @@ function LocationDrawer({ open, row, onClose, onSaved }: LocationDrawerProps) {
       }
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={pending}>
+          <Button variant="secondary" onClick={handleClose} disabled={pending}>
             Cancel
           </Button>
           <Button type="submit" form={formId} disabled={pending}>

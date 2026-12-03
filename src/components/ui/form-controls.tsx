@@ -152,7 +152,13 @@ export function ToggleField({
           </p>
         ) : null}
       </div>
-      <span className="relative mt-0.5 inline-flex shrink-0">
+      <label
+        htmlFor={id}
+        className={cx(
+          "relative mt-0.5 inline-flex shrink-0",
+          disabled ? "cursor-not-allowed" : "cursor-pointer",
+        )}
+      >
         <input
           id={id}
           type="checkbox"
@@ -177,7 +183,7 @@ export function ToggleField({
             )}
           />
         </span>
-      </span>
+      </label>
     </div>
   );
 }

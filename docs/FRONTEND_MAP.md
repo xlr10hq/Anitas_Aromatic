@@ -31,17 +31,25 @@
 - `data-table.tsx` — `DataTable<T>`: `label`, `columns`, `rows`, `getRowId`, `getSearchText`, `tabs`, `tabVariant` (`segmented|pills`), `defaultTabId`, `filters`, `emptyState`, `pageSize`, `maxHeightClassName`
 - `empty-state.tsx` — `EmptyState`: `icon`, `title`, `description`, `action`, `className`
 - `form-controls.tsx` — `FormField`, `TextInput`, `TextArea`, `SelectInput`, `ToggleField`
-- `inline-notice.tsx` — `InlineNotice`: `tone` (`neutral|critical|healthy`), `title`, `children`
-- `slide-over-drawer.tsx` — `SlideOverDrawer`: `open`, `onClose`, `title`, `description`, `eyebrow`, `size` (`md|lg`), `children`, `footer`
+- `inline-notice.tsx` — `InlineNotice`: `tone` (`neutral|warning|critical|healthy`), `title`, `children`
+- `slide-over-drawer.tsx` — `SlideOverDrawer`: `open`, `onClose`, `closeDisabled`, `title`, `description`, `eyebrow`, `size` (`md|lg`), `children`, `footer`
 - `status-pill.tsx` — `StatusPill`: `tone` (`healthy|warning|critical|neutral`), `label`
 
 **`src/components/masters/`**
 - `masters-nav.tsx` — `MastersNav`: segmented sub-navigation + disabled Sprint 2–3 directory chips
 - `locations-screen.tsx` — `LocationsScreen`: `initialRows`, `initialError`, `canManage`
 - `suppliers-screen.tsx` — `SuppliersScreen`: `initialRows`, `initialError`, `canManage`, `canReadSuppliers`
-- `packaging-screen.tsx` — `PackagingScreen`: `initialRows`, `initialSuppliers`, `initialError`, `canManage`
+- `packaging-screen.tsx` — `PackagingScreen`: `initialRows`, `initialSuppliers`, `initialSupplierError`, `initialError`, `canManage`
 - `badges.tsx` — `MasterBadge` (neutral category pill), `ActiveIndicator` (StatusPill)
 - `access-restricted.tsx` — `MastersAccessRestricted`: RLS-denied empty state
+
+Both tables and drawers lock dismissal while a save is in flight (`closeDisabled`), and every server-action result is passed through `formatMasterError` before rendering.
+
+**`src/lib/`**
+- `masters.ts` — enum labels/options and `DD MMM YYYY` formatting used by the three masters screens
+- `masters-access.ts` — `getMastersAccess()` role gate for masters pages
+- `format-master-error.ts` — `formatMasterError(rawError, fallback)`: strips raw PostgREST/SQL detail and maps duplicate/reference/RLS/network failures to safe copy
+- `navigation.ts` — the six module tiles
 
 **`src/components/layout/`**
 - `app-shell.tsx` — `AppShell`: `user`, `children`; owns the command palette + GRN drawer
@@ -56,7 +64,6 @@
 `src/lib/masters.ts` holds the enum labels/options and `DD MMM YYYY` formatting used by all three masters screens. `src/lib/navigation.ts` owns the six module tiles.
 
 Reuse these before creating anything new.
-
 ## 3. Open Backend Requests
 
 Log gaps here instead of editing backend files. Hand the row to the backend owner.
@@ -64,3 +71,4 @@ Log gaps here instead of editing backend files. Hand the row to the backend owne
 | Date | Route | Missing Field / Action | Status |
 | :--- | :--- | :--- | :--- |
 | 2026-12-03 | `/masters/packaging` | `listPackagingMaterials()` has no aggregated `on_hand` balance, so the Reorder Alert Level column shows the configured threshold only. Needed: `on_hand` (summed per `packaging_material_id` across channels) to map Healthy `>= reorder_point` → `healthy`, below → `warning`, `0` → `critical`. | Open |
+| 2026-12-03 | `src/modules/masters/*` | `locations.ts`, `packaging.ts`, `suppliers.ts` and `auth.ts` still return raw PostgREST `error.message` strings (table/constraint/RLS text). The frontend now sanitizes them with `formatMasterError`, but the server actions should return safe, structured errors in the next backend sprint. | Open |

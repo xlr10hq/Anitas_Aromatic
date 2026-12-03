@@ -1,32 +1,44 @@
 import type { Metadata } from "next";
 
 import { PackagingScreen } from "@/components/masters/packaging-screen";
+import { formatMasterError } from "@/lib/format-master-error";
 import { getMastersAccess } from "@/lib/masters-access";
 import { listPackagingMaterials } from "@/modules/masters/packaging";
 import { listSuppliers } from "@/modules/masters/suppliers";
-import type { SupplierListItem } from "@/modules/masters/types";
+import type { ActionResult, SupplierListItem } from "@/modules/masters/types";
 
 export const metadata: Metadata = {
   title: "Packaging Materials",
 };
 
+const SUPPLIER_FALLBACK = "Could not load suppliers for the primary supplier picker.";
+const PACKAGING_FALLBACK = "Could not load packaging materials. Please try again.";
+
 export default async function PackagingMaterialsPage() {
   const access = await getMastersAccess();
 
-  // Viewers cannot read suppliers; the packaging rows still come back with a
-  // `null` default supplier, so only admins/editors need the supplier list.
-  const [packagingResult, supplierRows] = await Promise.all([
+  // Viewers/editors cannot create or edit packaging records, so the supplier
+  // picker is only needed for admins. Fetching it for everyone would surface an
+  // RLS error for viewers.
+  const [packagingResult, supplierResult] = await Promise.all([
     listPackagingMaterials(),
-    access.canReadSuppliers
-      ? listSuppliers().then((result) => result.data ?? [])
-      : Promise.resolve([] as SupplierListItem[]),
+    access.canManage
+      ? listSuppliers().catch(
+          (): ActionResult<SupplierListItem[]> => ({ data: null, error: SUPPLIER_FALLBACK }),
+        )
+      : Promise.resolve<ActionResult<SupplierListItem[]>>({ data: [], error: null }),
   ]);
 
   return (
     <PackagingScreen
       initialRows={packagingResult.data ?? []}
-      initialSuppliers={supplierRows}
-      initialError={packagingResult.error}
+      initialSuppliers={supplierResult.data ?? []}
+      initialSupplierError={
+        supplierResult.error ? formatMasterError(supplierResult.error, SUPPLIER_FALLBACK) : null
+      }
+      initialError={
+        packagingResult.error ? formatMasterError(packagingResult.error, PACKAGING_FALLBACK) : null
+      }
       canManage={access.canManage}
     />
   );

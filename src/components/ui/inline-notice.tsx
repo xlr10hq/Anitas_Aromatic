@@ -3,12 +3,13 @@ import type { Icon } from "@solar-icons/react/lib/types";
 import {
   CheckCircleIcon,
   DangerCircleIcon,
+  DangerTriangleIcon,
   InfoCircleIcon,
 } from "@solar-icons/react/linear";
 
 import { cx } from "@/lib/cx";
 
-export type NoticeTone = "neutral" | "critical" | "healthy";
+export type NoticeTone = "neutral" | "warning" | "critical" | "healthy";
 
 export interface InlineNoticeProps {
   tone?: NoticeTone;
@@ -27,6 +28,11 @@ const TONES: Record<NoticeTone, { container: string; icon: string; Icon: Icon }>
     container: "border-status-critical-line bg-status-critical-soft text-status-critical",
     icon: "text-status-critical",
     Icon: DangerCircleIcon,
+  },
+  warning: {
+    container: "border-status-warning-line bg-status-warning-soft text-status-warning",
+    icon: "text-status-warning",
+    Icon: DangerTriangleIcon,
   },
   healthy: {
     container: "border-status-healthy-line bg-status-healthy-soft text-status-healthy",
