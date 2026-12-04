@@ -3,13 +3,12 @@ import type { Metadata } from "next";
 import { BuyingScreen } from "@/components/buying/buying-screen";
 import { formatMasterError } from "@/lib/format-master-error";
 import { getMastersAccess } from "@/lib/masters-access";
+import { PO_PAGE_LIMIT } from "@/lib/procurement";
 import { listPackagingMaterials } from "@/modules/masters/packaging";
 import { listProducts } from "@/modules/masters/products";
 import { listStorageLocations } from "@/modules/masters/locations";
 import { listSuppliers } from "@/modules/masters/suppliers";
-import {
-  listPurchaseOrders,
-} from "@/modules/procurement/purchase-orders";
+import { listPurchaseOrders } from "@/modules/procurement/purchase-orders";
 import { getReorderQueue } from "@/modules/procurement/reorder-queue";
 import type {
   ActionResult,
@@ -21,7 +20,7 @@ import type {
   ProductListItem,
   SupplierListItem,
 } from "@/modules/masters/types";
-import type { StorageLocationRow } from "@/types/database";
+import { poStatusSchema, type StorageLocationRow } from "@/types/database";
 
 export const metadata: Metadata = {
   title: "Buying & POs",
@@ -34,19 +33,36 @@ const PRODUCTS_FALLBACK = "Could not load products for the PO drawer.";
 const PACKAGING_FALLBACK = "Could not load packaging materials for the PO drawer.";
 const LOCATIONS_FALLBACK = "Could not load delivery locations for the PO drawer.";
 
-export default async function BuyingPage() {
+interface BuyingPageProps {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
+
+function firstValue(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+}
+
+export default async function BuyingPage({ searchParams }: BuyingPageProps) {
+  const params = await searchParams;
+  const search = firstValue(params.q).trim().slice(0, 200);
+  const statusParsed = poStatusSchema.safeParse(firstValue(params.status));
+  const status = statusParsed.success ? statusParsed.data : undefined;
+
   const access = await getMastersAccess();
   const canRead = access.role === "admin" || access.role === "editor";
   const canManage = access.canManage;
 
   const [reorderResult, ordersResult] = await Promise.all([
     canRead
-      ? getReorderQueue({ item_type: "product", limit: 500 }).catch(
+      ? getReorderQueue({ item_type: "product", limit: PO_PAGE_LIMIT }).catch(
           (): ActionResult<ReorderQueueItem[]> => ({ data: null, error: REORDER_FALLBACK }),
         )
       : Promise.resolve<ActionResult<ReorderQueueItem[]>>({ data: [], error: null }),
     canRead
-      ? listPurchaseOrders({ limit: 500 }).catch(
+      ? listPurchaseOrders({
+          ...(search ? { search } : {}),
+          ...(status ? { status } : {}),
+          limit: PO_PAGE_LIMIT,
+        }).catch(
           (): ActionResult<PurchaseOrderListItem[]> => ({ data: null, error: ORDERS_FALLBACK }),
         )
       : Promise.resolve<ActionResult<PurchaseOrderListItem[]>>({ data: [], error: null }),
@@ -101,6 +117,8 @@ export default async function BuyingPage() {
       canManage={canManage}
       canRead={canRead}
       initialError={error || null}
+      initialPoSearch={search}
+      initialPoStatus={status ?? ""}
     />
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { ClipboardListIcon } from "@solar-icons/react/bold-duotone";
 import {
   AddIcon,
@@ -17,13 +18,15 @@ import {
 } from "@/components/buying/purchase-order-drawer";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { DataTable, type DataTableColumn, type DataTableTab } from "@/components/ui/data-table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
+import { TextInput } from "@/components/ui/form-controls";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { StatusPill } from "@/components/ui/status-pill";
 import { cx } from "@/lib/cx";
 import { formatDateOnly, formatInr } from "@/lib/masters";
 import {
+  PO_PAGE_LIMIT,
   PO_STATUS_LABELS,
   PO_STATUS_TABS,
   PO_STATUS_TONES,
@@ -60,18 +63,19 @@ function reorderSearchText(row: ReorderQueueItem): string {
     .join(" ");
 }
 
-function poSearchText(row: PurchaseOrderListItem): string {
-  return [
-    row.po_number,
-    row.supplier_name,
-    row.delivery_location_name,
-    PO_STATUS_LABELS[row.status],
-    PO_TYPE_LABELS[row.po_type],
-    row.order_date,
-    row.expected_delivery_date,
-  ]
-    .filter(Boolean)
-    .join(" ");
+function buildPoQuery(search: string, status: PoStatus | ""): string {
+  const params = new URLSearchParams();
+  const trimmed = search.trim();
+
+  if (trimmed) {
+    params.set("q", trimmed);
+  }
+
+  if (status) {
+    params.set("status", status);
+  }
+
+  return params.toString();
 }
 
 export interface BuyingScreenProps {
@@ -84,6 +88,9 @@ export interface BuyingScreenProps {
   canManage: boolean;
   canRead: boolean;
   initialError: string | null;
+  /** Applied server-side filters so older POs are reachable. */
+  initialPoSearch: string;
+  initialPoStatus: PoStatus | "";
 }
 
 export function BuyingScreen({
@@ -96,34 +103,54 @@ export function BuyingScreen({
   canManage,
   canRead,
   initialError,
+  initialPoSearch,
+  initialPoStatus,
 }: BuyingScreenProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+
   const [view, setView] = useState<BuyingView>("reorder");
   const [queue, setQueue] = useState(reorderQueue);
   const [orders, setOrders] = useState(purchaseOrders);
   const [error] = useState(initialError);
   const [notice, setNotice] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerState>(null);
+  const [poSearch, setPoSearch] = useState(initialPoSearch);
+  const [poStatus, setPoStatus] = useState<PoStatus | "">(initialPoStatus);
+
+  const lastQueryRef = useRef(
+    buildPoQuery(initialPoSearch, initialPoStatus),
+  );
 
   // `router.refresh()` after a PO write brings fresh server props; mirror them
   // so incoming quantities and the PO list stay in sync without a reload.
   useEffect(() => setQueue(reorderQueue), [reorderQueue]);
   useEffect(() => setOrders(purchaseOrders), [purchaseOrders]);
 
-  const poTabs = useMemo<readonly DataTableTab<PurchaseOrderListItem>[]>(() => {
-    const tabs: DataTableTab<PurchaseOrderListItem>[] = [
-      { id: "all", label: `All Purchase Orders (${orders.length})` },
-    ];
+  // Browser back/forward (or another navigation) updates the server filters.
+  useEffect(() => {
+    setPoSearch(initialPoSearch);
+    setPoStatus(initialPoStatus);
+    lastQueryRef.current = buildPoQuery(initialPoSearch, initialPoStatus);
+  }, [initialPoSearch, initialPoStatus]);
 
-    for (const status of PO_STATUS_TABS) {
-      tabs.push({
-        id: status.id,
-        label: `${status.label} (${orders.filter((row) => row.status === status.id).length})`,
-        predicate: (row) => row.status === status.id,
-      });
-    }
+  // Debounced URL sync: search and status filter the backend list, not just the
+  // newest 500 rows held in memory.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next = buildPoQuery(poSearch, poStatus);
 
-    return tabs;
-  }, [orders]);
+      if (next !== lastQueryRef.current) {
+        lastQueryRef.current = next;
+        router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [poSearch, poStatus, pathname, router]);
+
+  const ordersTruncated = orders.length >= PO_PAGE_LIMIT;
+  const hasPoFilters = Boolean(poSearch.trim() || poStatus);
 
   const reorderColumns: DataTableColumn<ReorderQueueItem>[] = [
     {
@@ -389,7 +416,12 @@ export function BuyingScreen({
       >
         {[
           { id: "reorder" as const, label: `Reorder Queue (${queue.length})` },
-          { id: "orders" as const, label: `Purchase Orders (${orders.length})` },
+          {
+            id: "orders" as const,
+            label: ordersTruncated
+              ? `Purchase Orders (${PO_PAGE_LIMIT}+)`
+              : `Purchase Orders (${orders.length})`,
+          },
         ].map((tab) => {
           const isActive = view === tab.id;
 
@@ -445,42 +477,135 @@ export function BuyingScreen({
           }
         />
       ) : (
-        <DataTable
-          label="Purchase orders"
-          columns={poColumns}
-          rows={orders}
-          getRowId={(row) => row.id}
-          getSearchText={poSearchText}
-          searchPlaceholder="Search PO number, supplier or status"
-          tabs={poTabs}
-          defaultTabId="all"
-          tabVariant="segmented"
-          emptyState={
-            orders.length === 0 ? (
-              <EmptyState
-                icon={ClipboardListIcon}
-                title="No purchase orders yet"
-                description="Create a finished-goods PO from the reorder queue or with the Create PO button."
-                action={
-                  canManage ? (
-                    <Button
-                      leadingIcon={AddIcon}
-                      onClick={() => setDrawer({ mode: "create", prefill: null })}
-                    >
-                      Create PO
-                    </Button>
-                  ) : undefined
-                }
+        <div className="space-y-3">
+          <section
+            aria-label="Purchase order filters"
+            className="space-y-2 rounded-card border border-hairline bg-surface px-4 py-3"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <TextInput
+                value={poSearch}
+                onChange={(event) => setPoSearch(event.target.value)}
+                placeholder="Search PO number or notes"
+                aria-label="Search purchase orders"
+                maxLength={200}
+                className="h-9 min-w-[220px] flex-1"
               />
-            ) : (
-              <EmptyState
-                icon={MagnifierSlashIcon}
-                title="No purchase orders match"
-                description="Try another status or clear the search."
-              />
-            )
-          }
-        />
+              {hasPoFilters ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setPoSearch("");
+                    setPoStatus("");
+                  }}
+                >
+                  Clear filters
+                </Button>
+              ) : null}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Purchase order status"
+              className="flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-full border border-hairline bg-canvas p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={poStatus === ""}
+                onClick={() => setPoStatus("")}
+                className={cx(
+                  "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                  poStatus === ""
+                    ? "bg-elevated text-ink shadow-sm"
+                    : "text-muted hover:text-ink",
+                )}
+              >
+                All
+              </button>
+              {PO_STATUS_TABS.map((tab) => {
+                const isActive = poStatus === tab.id;
+
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => setPoStatus(tab.id)}
+                    className={cx(
+                      "whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
+                      isActive
+                        ? "bg-elevated text-ink shadow-sm"
+                        : "text-muted hover:text-ink",
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <p className="text-[11px] leading-5 text-muted">
+              Search and status filter the server list, so orders older than the newest{" "}
+              {PO_PAGE_LIMIT} remain reachable.
+            </p>
+          </section>
+
+          {ordersTruncated ? (
+            <InlineNotice tone="warning" title={`Showing the newest ${PO_PAGE_LIMIT} matches`}>
+              Narrow the search or pick a status to reach older purchase orders. Offset/cursor
+              pagination is logged as a backend request.
+            </InlineNotice>
+          ) : null}
+
+          {/* Filters are server-backed above, so DataTable's empty internal
+              toolbar strip is hidden while its table/pagination stay in use. */}
+          <div className="[&>section>div:first-child]:hidden">
+            <DataTable
+              label="Purchase orders"
+              columns={poColumns}
+              rows={orders}
+              getRowId={(row) => row.id}
+              emptyState={
+                hasPoFilters ? (
+                  <EmptyState
+                    icon={MagnifierSlashIcon}
+                    title="No purchase orders match these filters"
+                    description="Try another PO number, note or status."
+                    action={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setPoSearch("");
+                          setPoStatus("");
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    }
+                  />
+                ) : (
+                  <EmptyState
+                    icon={ClipboardListIcon}
+                    title="No purchase orders yet"
+                    description="Create a finished-goods PO from the reorder queue or with the Create PO button."
+                    action={
+                      canManage ? (
+                        <Button
+                          leadingIcon={AddIcon}
+                          onClick={() => setDrawer({ mode: "create", prefill: null })}
+                        >
+                          Create PO
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                )
+              }
+            />
+          </div>
+        </div>
       )}
 
       {drawer ? (

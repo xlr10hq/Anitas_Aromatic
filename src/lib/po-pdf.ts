@@ -266,20 +266,58 @@ export async function downloadPurchaseOrderPdf(data: PurchaseOrderPrintData): Pr
 
   y += 10;
 
+  const notesBottom = pageHeight - 92;
+  const noteLineHeight = 11;
+
   if (data.notes) {
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(7.5);
-    muted();
-    doc.text("NOTES", MARGIN, y);
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    ink();
-    const noteLines = doc.splitTextToSize(data.notes, CONTENT_WIDTH - 180) as string[];
-    doc.text(noteLines, MARGIN, y + 14);
-    y += 14 + noteLines.length * 11;
+    const noteLines = data.notes.split(/\r?\n/).flatMap((paragraph) =>
+      paragraph.trim() === ""
+        ? [""]
+        : (doc.splitTextToSize(paragraph, CONTENT_WIDTH - 180) as string[]),
+    );
+
+    const drawNotesHeading = (top: number) => {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      muted();
+      doc.text("NOTES", MARGIN, top);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8.5);
+      ink();
+    };
+
+    if (y + 14 + noteLineHeight > notesBottom) {
+      doc.addPage();
+      y = drawHeader(doc.getNumberOfPages());
+    }
+
+    drawNotesHeading(y);
+    let noteY = y + 14;
+
+    for (const line of noteLines) {
+      if (noteY + noteLineHeight > notesBottom) {
+        doc.addPage();
+        y = drawHeader(doc.getNumberOfPages());
+        drawNotesHeading(y);
+        noteY = y + 14;
+      }
+
+      doc.text(line, MARGIN, noteY);
+      noteY += noteLineHeight;
+    }
+
+    y = noteY;
   }
 
-  const signatureY = Math.min(Math.max(y + 40, pageHeight - 150), pageHeight - 90);
+  // The signature block is ~40pt tall; start a fresh page rather than let notes
+  // collide with it or the footer.
+  let signatureY = Math.max(y + 40, pageHeight - 150);
+
+  if (signatureY > pageHeight - 100) {
+    doc.addPage();
+    y = drawHeader(doc.getNumberOfPages());
+    signatureY = pageHeight - 120;
+  }
 
   doc.setDrawColor(LINE[0], LINE[1], LINE[2]);
   doc.setLineWidth(0.6);

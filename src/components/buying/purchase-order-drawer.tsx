@@ -236,6 +236,9 @@ export function PurchaseOrderDrawer({
 
   const mountedRef = useRef(true);
   const itemsMutatedRef = useRef(false);
+  const headerMutatedRef = useRef(false);
+  /** What the admin saw when this edit session began (line-dirty intent). */
+  const openedRef = useRef<PurchaseOrderDetail | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -246,7 +249,9 @@ export function PurchaseOrderDrawer({
   }, []);
 
   const hydrate = useCallback((loaded: PurchaseOrderDetail) => {
+    openedRef.current = loaded;
     itemsMutatedRef.current = false;
+    headerMutatedRef.current = false;
     setFieldErrors({});
     setLineErrors({});
     setError(null);
@@ -586,6 +591,10 @@ export function PurchaseOrderDrawer({
     }
 
     const activeId = baseline.id;
+    const opened = openedRef.current ?? baseline;
+    // Intent is measured against what the admin opened, not against the
+    // header response (which may already contain another admin's newer lines).
+    const linesDirty = !sameLineItems(opened.items, lines);
     let latest = baseline;
     const header: UpdateDraftPurchaseOrderInput = {};
 
@@ -609,7 +618,17 @@ export function PurchaseOrderDrawer({
       header.notes = notesValue;
     }
 
+    // A previous header write may have committed even though its follow-up
+    // reload failed. Send the full current header so a revert still reconciles.
+    if (Object.keys(header).length === 0 && headerMutatedRef.current) {
+      header.order_date = orderDate;
+      header.expected_delivery_date = expectedValue;
+      header.delivery_location_id = deliveryLocationId;
+      header.notes = notesValue;
+    }
+
     if (Object.keys(header).length > 0) {
+      headerMutatedRef.current = true;
       const headerResult = await updateDraftPurchaseOrder(activeId, header);
 
       if (headerResult.error || !headerResult.data) {
@@ -619,14 +638,13 @@ export function PurchaseOrderDrawer({
         return;
       }
 
+      headerMutatedRef.current = false;
       latest = headerResult.data;
       setDetail(latest);
       onChanged(latest);
     }
 
-    const itemsDirty = !sameLineItems(latest.items, lines);
-
-    if (itemsDirty || itemsMutatedRef.current) {
+    if (linesDirty || itemsMutatedRef.current) {
       itemsMutatedRef.current = true;
       const itemsResult = await replaceDraftPurchaseOrderItems(activeId, lines.map(toItemPayload));
 
@@ -643,12 +661,24 @@ export function PurchaseOrderDrawer({
       onChanged(latest);
     }
 
+    hydrate(latest);
     setEditing(false);
+    setNotice("Draft updated.");
+    router.refresh();
+  }
+
+  function beginEdit(): void {
+    if (!detail) {
+      return;
+    }
+
+    openedRef.current = detail;
+    headerMutatedRef.current = false;
+    itemsMutatedRef.current = false;
     setError(null);
     setLineErrors({});
     setFieldErrors({});
-    setNotice("Draft updated.");
-    router.refresh();
+    setEditing(true);
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -1236,9 +1266,8 @@ export function PurchaseOrderDrawer({
                   variant="secondary"
                   size="sm"
                   onClick={() => {
-                    setError(null);
                     setNotice(null);
-                    setEditing(true);
+                    beginEdit();
                   }}
                   disabled={pending || actionPending !== null}
                 >

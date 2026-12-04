@@ -25,6 +25,9 @@ export const PO_TYPE_LABELS: Record<PoType, string> = {
   packaging: "Packaging",
 };
 
+/** Backend list cap (`purchaseOrderFilterSchema.limit` max). No offset yet. */
+export const PO_PAGE_LIMIT = 500;
+
 /** Status tabs requested by the Sprint 4 brief (Cancelled kept for the audit trail). */
 export const PO_STATUS_TABS: ReadonlyArray<{ id: PoStatus; label: string }> = [
   { id: "draft", label: PO_STATUS_LABELS.draft },
@@ -73,25 +76,31 @@ export interface PoTotals {
 }
 
 /**
- * Mirrors `recalculate_purchase_order_totals()`: per-line subtotal and tax,
- * gross rounded to the nearest rupee, remainder stored as round-off.
+ * Mirrors `recalculate_purchase_order_totals()`: each line's subtotal and tax
+ * are rounded to 2 decimals by generated columns before summing, the gross is
+ * rounded to the nearest rupee, and the remainder is stored as round-off.
  */
 export function calculatePoTotals(lines: readonly PoTotalLine[]): PoTotals {
   let subtotal = 0;
   let tax = 0;
 
   for (const line of lines) {
-    const base = line.ordered_qty * line.unit_price;
+    const base = Math.round(line.ordered_qty * line.unit_price * 100) / 100;
+    const lineTax = Math.round(base * line.gst_pct) / 100;
+
     subtotal += base;
-    tax += (base * line.gst_pct) / 100;
+    tax += lineTax;
   }
+
+  subtotal = Math.round(subtotal * 100) / 100;
+  tax = Math.round(tax * 100) / 100;
 
   const gross = subtotal + tax;
   const total = Math.round(gross);
 
   return {
-    subtotal: Math.round(subtotal * 100) / 100,
-    tax: Math.round(tax * 100) / 100,
+    subtotal,
+    tax,
     roundOff: Math.round((total - gross) * 100) / 100,
     total,
   };
