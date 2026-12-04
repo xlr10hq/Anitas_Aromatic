@@ -548,14 +548,29 @@ export function ProductDrawer({
       return { data: null, error: "Product details are still loading." };
     }
 
+    // Rolling baseline for every diff below. Each successful write returns the
+    // persisted detail, so after every step we advance the baseline (and sync
+    // the drawer state). If a later step fails, the retry compares the form
+    // against what actually landed in the database instead of the stale
+    // pre-save snapshot — otherwise an already-cleared kit would be treated as
+    // unchanged and silently stay empty.
+    let baseline = detail;
+
+    function applyBaseline(next: ProductDetail) {
+      baseline = next;
+      setDetail(next);
+    }
+
     // Clear children while the row is still a combo kit: the database trigger
     // rejects kit rows whose parent is no longer a combo kit.
-    if (base.product_type !== "combo_kit" && detail.kit_components.length > 0) {
+    if (base.product_type !== "combo_kit" && baseline.kit_components.length > 0) {
       const cleared = await replaceKitComponents(productId, []);
 
       if (cleared.error || !cleared.data) {
         return cleared;
       }
+
+      applyBaseline(cleared.data);
     }
 
     const core = await updateProduct(productId, base);
@@ -564,29 +579,29 @@ export function ProductDrawer({
       return core;
     }
 
-    let latest = core.data;
+    applyBaseline(core.data);
 
-    if (!sameBom(detail.packaging_links, bom)) {
+    if (!sameBom(baseline.packaging_links, bom)) {
       const links = await replaceProductPackagingLinks(productId, bom);
 
       if (links.error || !links.data) {
         return links;
       }
 
-      latest = links.data;
+      applyBaseline(links.data);
     }
 
-    if (base.product_type === "combo_kit" && !sameKit(detail.kit_components, kit)) {
+    if (base.product_type === "combo_kit" && !sameKit(baseline.kit_components, kit)) {
       const children = await replaceKitComponents(productId, kit);
 
       if (children.error || !children.data) {
         return children;
       }
 
-      latest = children.data;
+      applyBaseline(children.data);
     }
 
-    return { data: latest, error: null };
+    return { data: baseline, error: null };
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -699,6 +714,11 @@ export function ProductDrawer({
               {error}
             </InlineNotice>
           ) : null}
+
+          {/* Native fieldset disabling keeps every input, select, radio, toggle
+              and row button inert while a save is in flight, so no edit can be
+              typed and then discarded when the drawer closes. */}
+          <fieldset disabled={pending} className="m-0 min-w-0 space-y-5 border-0 p-0">
 
           <DrawerSection
             title="Product details"
@@ -936,7 +956,7 @@ export function ProductDrawer({
                       type="button"
                       onClick={() => removeBomRow(row.key)}
                       aria-label={`Remove packaging row ${index + 1}`}
-                      className="grid size-9 place-items-center rounded-control border border-hairline text-muted transition-colors hover:border-status-critical-line hover:text-status-critical"
+                      className="grid size-9 place-items-center rounded-control border border-hairline text-muted transition-colors hover:border-status-critical-line hover:text-status-critical disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <TrashBinMinimalisticIcon aria-hidden="true" size={15} />
                     </button>
@@ -1071,7 +1091,7 @@ export function ProductDrawer({
                       type="button"
                       onClick={() => removeKitRow(row.key)}
                       aria-label={`Remove component row ${index + 1}`}
-                      className="grid size-9 place-items-center rounded-control border border-hairline text-muted transition-colors hover:border-status-critical-line hover:text-status-critical"
+                      className="grid size-9 place-items-center rounded-control border border-hairline text-muted transition-colors hover:border-status-critical-line hover:text-status-critical disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <TrashBinMinimalisticIcon aria-hidden="true" size={15} />
                     </button>
@@ -1103,6 +1123,7 @@ export function ProductDrawer({
               </div>
             </DrawerSection>
           ) : null}
+          </fieldset>
         </form>
       )}
     </SlideOverDrawer>

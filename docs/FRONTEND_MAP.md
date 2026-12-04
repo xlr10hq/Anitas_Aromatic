@@ -27,7 +27,8 @@
 **Sprint 2 (Products) contract notes**
 - The screen uses the contract's real names, not the brief's shorthand: `product_type` is `single_product` | `kit_only_item` | `combo_kit`, BOM rows use `qty_per_unit` and kit rows use `qty_per_kit`.
 - Product writes are `requireAdmin` + RLS admin-only, so Edit/Deactivate/Add render for `admin` only. Editors see the read-only table (their supplier RLS grant still resolves the manufacturer name); viewers see it without supplier names.
-- `updateProduct` covers core fields only. The drawer therefore compares the loaded `ProductDetail` against the form and only calls `replaceProductPackagingLinks` / `replaceKitComponents` when a section actually changed; downgrading away from `combo_kit` clears children first, while the parent is still a combo kit.
+- `updateProduct` covers core fields only. The drawer therefore compares the form against a rolling baseline and only calls `replaceProductPackagingLinks` / `replaceKitComponents` when a section actually changed. Every successful write returns the persisted detail, so the baseline (and drawer state) is re-synced after each step — a failed later step leaves retries diffing against what really landed, not a stale pre-save snapshot. Downgrading away from `combo_kit` clears children first, while the parent is still a combo kit.
+- Every editable control sits inside a native `<fieldset disabled={pending}>`, so the form is inert while a save is in flight (footer actions and drawer dismissal are blocked too).
 - `is_sold_separately` is locked off for `kit_only_item` (the database rejects the reverse). Switching type away from `combo_kit` clears `kit_packing_mode` and the component rows before submit.
 
 ## 2. Shared UI Primitives & Layout Components
