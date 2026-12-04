@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { toSafeActionError, type SafeErrorLike } from "@/modules/shared/errors";
 import { uuidSchema, type BuyerType, type OfferType, type OfferUpdate } from "@/types/database";
 
 import { requireAdmin, type MastersClient } from "./auth";
@@ -56,7 +57,7 @@ function toOfferListItem(row: OfferQueryRow): OfferListItem {
   };
 }
 
-function mapOfferWriteError(message: string): string {
+function mapOfferWriteError(message: string): string | null {
   if (message.includes("offers_offer_type_check")) {
     return "Invalid offer configuration for the selected offer type.";
   }
@@ -65,7 +66,15 @@ function mapOfferWriteError(message: string): string {
     return "valid_to must be on or after valid_from.";
   }
 
-  return message;
+  return null;
+}
+
+function offerWriteError(error: SafeErrorLike, fallback: string): string {
+  const mapped = mapOfferWriteError(
+    typeof error.message === "string" ? error.message : "",
+  );
+
+  return mapped ?? toSafeActionError(error, fallback);
 }
 
 function sanitizeSearch(value: string): string {
@@ -83,7 +92,7 @@ async function fetchOfferById(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load the offer.") };
   }
 
   if (!data) {
@@ -137,7 +146,7 @@ export async function listOffers(
   const { data, error } = await query;
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load offers.") };
   }
 
   return { data: (data ?? []).map(toOfferListItem), error: null };
@@ -166,7 +175,7 @@ export async function createOffer(
   if (error || !created) {
     return {
       data: null,
-      error: error ? mapOfferWriteError(error.message) : "Could not create offer.",
+      error: error ? offerWriteError(error, "Could not create offer.") : "Could not create offer.",
     };
   }
 
@@ -213,7 +222,7 @@ export async function updateOffer(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: mapOfferWriteError(error.message) };
+    return { data: null, error: offerWriteError(error, "Could not update offer.") };
   }
 
   if (!updated) {

@@ -44,6 +44,8 @@ export type PackagingMaterialListItem = {
   reorder_point: number;
   default_supplier_id: string | null;
   default_supplier_name: string | null;
+  /** Live on-hand across every location (`0` when no balance row exists). */
+  on_hand: number;
   is_active: boolean;
   created_at: string;
   updated_at: string;

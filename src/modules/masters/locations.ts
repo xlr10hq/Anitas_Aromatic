@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { toSafeActionError } from "@/modules/shared/errors";
 import { uuidSchema, type StorageLocationRow } from "@/types/database";
 
 import { requireAdmin } from "./auth";
@@ -43,13 +44,13 @@ export async function listStorageLocations(
     query = query.ilike("name", `%${search}%`);
   }
 
-  const { data, error } = await query;
+  const { data: locations, error } = await query;
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load storage locations.") };
   }
 
-  return { data: data ?? [], error: null };
+  return { data: locations ?? [], error: null };
 }
 
 export async function createStorageLocation(
@@ -73,7 +74,7 @@ export async function createStorageLocation(
     .single();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not create storage location.") };
   }
 
   return { data, error: null };
@@ -107,7 +108,7 @@ export async function updateStorageLocation(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not update storage location.") };
   }
 
   if (!data) {

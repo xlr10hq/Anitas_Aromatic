@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { toSafeActionError, type SafeErrorLike } from "@/modules/shared/errors";
 import { uuidSchema, type BuyerType } from "@/types/database";
 
 import { requireAdmin, type MastersClient } from "./auth";
@@ -67,7 +68,7 @@ function toBuyerListItem(row: BuyerQueryRow): BuyerListItem {
   };
 }
 
-function mapBuyerWriteError(message: string): string {
+function mapBuyerWriteError(message: string): string | null {
   if (message.includes("linked_location_id is database-managed")) {
     return "The linked consignment location is managed automatically and cannot be set or changed.";
   }
@@ -88,7 +89,15 @@ function mapBuyerWriteError(message: string): string {
     return "Base discount must be between 0 and 100.";
   }
 
-  return message;
+  return null;
+}
+
+function buyerWriteError(error: SafeErrorLike, fallback: string): string {
+  const mapped = mapBuyerWriteError(
+    typeof error.message === "string" ? error.message : "",
+  );
+
+  return mapped ?? toSafeActionError(error, fallback);
 }
 
 function sanitizeSearch(value: string): string {
@@ -106,7 +115,7 @@ async function fetchBuyerById(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load the buyer.") };
   }
 
   if (!data) {
@@ -155,7 +164,7 @@ export async function listBuyers(
   const { data, error } = await query;
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load buyers.") };
   }
 
   return { data: (data ?? []).map(toBuyerListItem), error: null };
@@ -194,7 +203,7 @@ export async function createBuyer(
   if (error || !created) {
     return {
       data: null,
-      error: error ? mapBuyerWriteError(error.message) : "Could not create buyer.",
+      error: error ? buyerWriteError(error, "Could not create buyer.") : "Could not create buyer.",
     };
   }
 
@@ -229,7 +238,7 @@ export async function updateBuyer(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: mapBuyerWriteError(error.message) };
+    return { data: null, error: buyerWriteError(error, "Could not update buyer.") };
   }
 
   if (!updated) {

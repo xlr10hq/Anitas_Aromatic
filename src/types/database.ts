@@ -1,7 +1,7 @@
 /**
- * Database contract for Sprint 0–2.
+ * Database contract for Sprint 0–4.
  *
- * Hand-written to mirror `supabase/migrations/0001` – `0006`. Regenerate with
+ * Hand-written to mirror `supabase/migrations/0001` – `0010`. Regenerate with
  * `supabase gen types typescript` once the CLI is wired to the testing project,
  * then keep the exported aliases below in sync.
  */
@@ -39,6 +39,15 @@ export const PRODUCT_TYPES = ["single_product", "kit_only_item", "combo_kit"] as
 export const KIT_PACKING_MODES = ["pre_packed", "pack_on_order"] as const;
 export const BUYER_TYPES = ["distributor", "wholesale_retailer", "salon", "d2c"] as const;
 export const OFFER_TYPES = ["buy_x_get_y", "extra_discount"] as const;
+export const PO_TYPES = ["finished_goods", "packaging"] as const;
+export const PO_STATUSES = [
+  "draft",
+  "approved",
+  "sent",
+  "partially_received",
+  "closed",
+  "cancelled",
+] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];
 export type LocationType = (typeof LOCATION_TYPES)[number];
@@ -50,6 +59,8 @@ export type ProductType = (typeof PRODUCT_TYPES)[number];
 export type KitPackingMode = (typeof KIT_PACKING_MODES)[number];
 export type BuyerType = (typeof BUYER_TYPES)[number];
 export type OfferType = (typeof OFFER_TYPES)[number];
+export type PoType = (typeof PO_TYPES)[number];
+export type PoStatus = (typeof PO_STATUSES)[number];
 
 // ---------------------------------------------------------------------------
 // Row / Insert / Update types
@@ -312,6 +323,95 @@ export type OfferInsert = {
 
 export type OfferUpdate = Partial<OfferInsert>;
 
+// ---------------------------------------------------------------------------
+// Purchase orders (Sprint 4)
+// ---------------------------------------------------------------------------
+export type PurchaseOrderRow = {
+  id: string;
+  po_number: string;
+  po_type: PoType;
+  supplier_id: string;
+  delivery_location_id: string;
+  status: PoStatus;
+  order_date: string;
+  expected_delivery_date: string | null;
+  notes: string | null;
+  subtotal_amount: number;
+  tax_amount: number;
+  round_off_amount: number;
+  total_amount: number;
+  created_by: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  sent_at: string | null;
+  cancelled_by: string | null;
+  cancelled_at: string | null;
+  cancellation_reason: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PurchaseOrderInsert = {
+  id?: string;
+  po_number?: string;
+  po_type: PoType;
+  supplier_id: string;
+  delivery_location_id: string;
+  status?: PoStatus;
+  order_date?: string;
+  expected_delivery_date?: string | null;
+  notes?: string | null;
+  subtotal_amount?: number;
+  tax_amount?: number;
+  round_off_amount?: number;
+  total_amount?: number;
+  created_by: string;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  sent_at?: string | null;
+  cancelled_by?: string | null;
+  cancelled_at?: string | null;
+  cancellation_reason?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type PurchaseOrderUpdate = Partial<PurchaseOrderInsert>;
+
+export type PurchaseOrderItemRow = {
+  id: string;
+  purchase_order_id: string;
+  item_type: ItemType;
+  item_id: string;
+  ordered_qty: number;
+  received_qty: number;
+  unit_price: number;
+  gst_pct: number;
+  hsn_code: string | null;
+  line_subtotal: number;
+  line_tax: number;
+  line_total: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** `line_subtotal` / `line_tax` / `line_total` are generated and read-only. */
+export type PurchaseOrderItemInsert = {
+  id?: string;
+  purchase_order_id: string;
+  item_type: ItemType;
+  item_id: string;
+  ordered_qty: number;
+  received_qty?: number;
+  unit_price: number;
+  gst_pct?: number;
+  hsn_code?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type PurchaseOrderItemUpdate = Partial<PurchaseOrderItemInsert>;
+
 export type BatchRow = {
   id: string;
   product_id: string;
@@ -408,6 +508,47 @@ export type ExecStockMovementArgs = {
   p_reference_id?: string | null;
   p_notes?: string | null;
   p_user_id?: string | null;
+};
+
+export type TransferPackagingToFactoryArgs = {
+  p_packaging_material_id: string;
+  p_from_location_id: string;
+  p_to_location_id: string;
+  p_quantity: number;
+  p_notes?: string | null;
+};
+
+export type TransferPackagingToFactoryResult = {
+  transfer_id: string;
+  out_movement_id: string;
+  in_movement_id: string;
+};
+
+export type CreatePurchaseOrderArgs = {
+  p_po_type: PoType;
+  p_supplier_id: string;
+  p_delivery_location_id: string;
+  p_order_date: string;
+  p_expected_delivery_date: string | null;
+  p_notes: string | null;
+  p_items: Array<Record<string, unknown>>;
+};
+
+export type CreatePurchaseOrderResult = {
+  purchase_order_id: string;
+  po_number: string;
+};
+
+export type ReplacePurchaseOrderItemsArgs = {
+  p_po_id: string;
+  p_items: Array<Record<string, unknown>>;
+};
+
+export type PurchaseOrderTotals = {
+  subtotal_amount: number;
+  tax_amount: number;
+  round_off_amount: number;
+  total_amount: number;
 };
 
 // ---------------------------------------------------------------------------
@@ -566,6 +707,41 @@ export type Database = {
         Update: StockBalanceUpdate;
         Relationships: [];
       };
+      purchase_orders: {
+        Row: PurchaseOrderRow;
+        Insert: PurchaseOrderInsert;
+        Update: PurchaseOrderUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "purchase_orders_supplier_id_fkey";
+            columns: ["supplier_id"];
+            isOneToOne: false;
+            referencedRelation: "suppliers";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "purchase_orders_delivery_location_id_fkey";
+            columns: ["delivery_location_id"];
+            isOneToOne: false;
+            referencedRelation: "storage_locations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      purchase_order_items: {
+        Row: PurchaseOrderItemRow;
+        Insert: PurchaseOrderItemInsert;
+        Update: PurchaseOrderItemUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "purchase_order_items_purchase_order_id_fkey";
+            columns: ["purchase_order_id"];
+            isOneToOne: false;
+            referencedRelation: "purchase_orders";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -624,6 +800,30 @@ export type Database = {
         };
         Returns: { stock_movement_id: string; batch_id: string | null };
       };
+      transfer_packaging_to_factory: {
+        Args: TransferPackagingToFactoryArgs;
+        Returns: TransferPackagingToFactoryResult[];
+      };
+      create_purchase_order_with_items: {
+        Args: CreatePurchaseOrderArgs;
+        Returns: CreatePurchaseOrderResult[];
+      };
+      replace_purchase_order_items: {
+        Args: ReplacePurchaseOrderItemsArgs;
+        Returns: PurchaseOrderTotals[];
+      };
+      approve_purchase_order: {
+        Args: { p_po_id: string };
+        Returns: PurchaseOrderRow;
+      };
+      mark_purchase_order_sent: {
+        Args: { p_po_id: string };
+        Returns: PurchaseOrderRow;
+      };
+      cancel_purchase_order: {
+        Args: { p_po_id: string; p_reason: string };
+        Returns: PurchaseOrderRow;
+      };
     };
     Enums: {
       user_role: UserRole;
@@ -636,6 +836,8 @@ export type Database = {
       kit_packing_mode: KitPackingMode;
       buyer_type: BuyerType;
       offer_type: OfferType;
+      po_type: PoType;
+      po_status: PoStatus;
     };
     CompositeTypes: {
       [_ in never]: never;
@@ -660,6 +862,8 @@ export const productTypeSchema = z.enum(PRODUCT_TYPES);
 export const kitPackingModeSchema = z.enum(KIT_PACKING_MODES);
 export const buyerTypeSchema = z.enum(BUYER_TYPES);
 export const offerTypeSchema = z.enum(OFFER_TYPES);
+export const poTypeSchema = z.enum(PO_TYPES);
+export const poStatusSchema = z.enum(PO_STATUSES);
 
 export const uuidSchema = z.uuid("Must be a valid UUID");
 
