@@ -112,7 +112,7 @@ export function BuyingScreen({
   const [view, setView] = useState<BuyingView>("reorder");
   const [queue, setQueue] = useState(reorderQueue);
   const [orders, setOrders] = useState(purchaseOrders);
-  const [error] = useState(initialError);
+  const [error, setError] = useState(initialError);
   const [notice, setNotice] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerState>(null);
   const [poSearch, setPoSearch] = useState(initialPoSearch);
@@ -121,6 +121,10 @@ export function BuyingScreen({
   const lastQueryRef = useRef(
     buildPoQuery(initialPoSearch, initialPoStatus),
   );
+
+  // Server-load errors follow the latest props, so a failed search replaces the
+  // empty-table message and a successful retry clears the banner.
+  useEffect(() => setError(initialError), [initialError]);
 
   // `router.refresh()` after a PO write brings fresh server props; mirror them
   // so incoming quantities and the PO list stay in sync without a reload.
@@ -461,7 +465,18 @@ export function BuyingScreen({
           getSearchText={reorderSearchText}
           searchPlaceholder="Search product, SKU or manufacturer"
           emptyState={
-            queue.length === 0 ? (
+            error && queue.length === 0 ? (
+              <EmptyState
+                icon={MagnifierSlashIcon}
+                title="Could not load the reorder queue"
+                description={error}
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => router.refresh()}>
+                    Try again
+                  </Button>
+                }
+              />
+            ) : queue.length === 0 ? (
               <EmptyState
                 icon={BoxMinimalisticIcon}
                 title="No products at reorder point"
@@ -562,12 +577,24 @@ export function BuyingScreen({
               toolbar strip is hidden while its table/pagination stay in use. */}
           <div className="[&>section>div:first-child]:hidden">
             <DataTable
+              key={`${initialPoStatus}:${initialPoSearch}`}
               label="Purchase orders"
               columns={poColumns}
               rows={orders}
               getRowId={(row) => row.id}
               emptyState={
-                hasPoFilters ? (
+                error && orders.length === 0 ? (
+                  <EmptyState
+                    icon={MagnifierSlashIcon}
+                    title="Could not load purchase orders"
+                    description={error}
+                    action={
+                      <Button variant="secondary" size="sm" onClick={() => router.refresh()}>
+                        Try again
+                      </Button>
+                    }
+                  />
+                ) : hasPoFilters ? (
                   <EmptyState
                     icon={MagnifierSlashIcon}
                     title="No purchase orders match these filters"

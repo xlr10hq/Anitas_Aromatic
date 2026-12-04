@@ -628,6 +628,8 @@ export function PurchaseOrderDrawer({
     }
 
     if (Object.keys(header).length > 0) {
+      // Intent is recorded before the await: the write can commit even when the
+      // follow-up detail reload fails, and the retry must still reconcile it.
       headerMutatedRef.current = true;
       const headerResult = await updateDraftPurchaseOrder(activeId, header);
 
