@@ -112,3 +112,27 @@ export type InitializeOpeningStockResult = {
   stock_movement_id: string;
   batch_id: string | null;
 };
+
+/**
+ * One recently initialized opening-balance slot, joined with its location,
+ * item code/name and (for products) batch details.
+ */
+export type RecentBatchItem = {
+  stock_movement_id: string;
+  location_id: string;
+  location_name: string | null;
+  item_type: ItemType;
+  item_id: string;
+  item_code: string | null;
+  item_name: string | null;
+  unit_of_measure: string | null;
+  batch_id: string | null;
+  batch_number: string | null;
+  mfg_date: string | null;
+  expiry_date: string | null;
+  batch_mrp: number | null;
+  quantity: number;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+};

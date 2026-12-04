@@ -9,6 +9,7 @@ import { requireProcurementRole } from "./auth";
 import {
   factoryPackagingBalancesFilterSchema,
   formatZodError,
+  packagingBalancesAtLocationFilterSchema,
   packagingTransferHistoryFilterSchema,
   packagingTransferSchema,
   sanitizeSearch,
@@ -20,6 +21,7 @@ import type {
   ActionResult,
   FactoryPackagingBalanceGroup,
   FactoryPackagingBalanceItem,
+  PackagingBalanceAtLocationItem,
   PackagingTransferHistoryItem,
   PackagingTransferResult,
 } from "./types";
@@ -268,6 +270,115 @@ export async function listFactoryPackagingBalances(
   }
 
   return { data: result, error: null };
+}
+
+/**
+ * Packaging stock held at one specific location.
+ *
+ * The transfer drawer uses this for an accurate Main Office source hint
+ * (the factory-side action only reports manufacturer balances). Admin / editor
+ * only. Every material is returned, including zero-balance rows, so the drawer
+ * can show "0 available" instead of guessing.
+ */
+export async function listPackagingBalancesAtLocation(
+  locationId: string,
+): Promise<ActionResult<PackagingBalanceAtLocationItem[]>> {
+  const parsed = packagingBalancesAtLocationFilterSchema.safeParse({ location_id: locationId });
+  if (!parsed.success) {
+    return { data: null, error: formatZodError(parsed.error) };
+  }
+
+  const supabase = await createClient();
+  const access = await requireProcurementRole(supabase, ["admin", "editor"]);
+  if (access.error) {
+    return { data: null, error: access.error };
+  }
+
+  const { data: location, error: locationError } = await supabase
+    .from("storage_locations")
+    .select("id,name,is_active")
+    .eq("id", parsed.data.location_id)
+    .maybeSingle();
+
+  if (locationError) {
+    return {
+      data: null,
+      error: toSafeActionError(locationError, "Could not load the storage location."),
+    };
+  }
+
+  if (!location) {
+    return { data: null, error: "Storage location not found." };
+  }
+
+  const { data: materials, error: materialsError } = await supabase
+    .from("packaging_materials")
+    .select("id,packaging_code,name,category,unit_of_measure,is_active")
+    .order("name", { ascending: true });
+
+  if (materialsError) {
+    return {
+      data: null,
+      error: toSafeActionError(materialsError, "Could not load the packaging materials."),
+    };
+  }
+
+  const balancesResult = await fetchAllPages<{
+    item_id: string;
+    on_hand: number;
+    reserved: number;
+  }>(() =>
+    supabase
+      .from("stock_balances")
+      .select("item_id,on_hand,reserved")
+      .eq("item_type", "packaging")
+      .eq("location_id", location.id)
+      .order("id", { ascending: true }),
+  );
+
+  if (balancesResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(
+        balancesResult.error,
+        "Could not load the packaging balances for this location.",
+      ),
+    };
+  }
+
+  const totals = new Map<string, { on_hand: number; reserved: number }>();
+
+  for (const row of balancesResult.data) {
+    const current = totals.get(row.item_id) ?? { on_hand: 0, reserved: 0 };
+
+    current.on_hand += row.on_hand;
+    current.reserved += row.reserved;
+
+    totals.set(row.item_id, current);
+  }
+
+  const items: PackagingBalanceAtLocationItem[] = [];
+
+  for (const material of materials ?? []) {
+    const balance = totals.get(material.id);
+
+    if (!material.is_active && !balance) {
+      continue;
+    }
+
+    items.push({
+      packaging_material_id: material.id,
+      packaging_code: material.packaging_code,
+      name: material.name,
+      category: material.category,
+      unit_of_measure: material.unit_of_measure,
+      on_hand: balance?.on_hand ?? 0,
+      reserved: balance?.reserved ?? 0,
+      available: (balance?.on_hand ?? 0) - (balance?.reserved ?? 0),
+    });
+  }
+
+  return { data: items, error: null };
 }
 
 /**

@@ -12,7 +12,9 @@ Update this file before finishing every backend sprint.
 
 | # | Filename | Scope |
 | :--- | :--- | :--- |
-| **0010** | **`0010_sprint4_rls_and_procurement_rpcs.sql`** | **Latest merged migration** — RLS for purchase orders, packaging transfer RPC, PO create/replace/approve/send/cancel RPCs |
+| **0012** | **`0012_sprint5_rls_and_grn_rpc.sql`** | **Latest merged migration** — GRN RLS (read-only to admin/editor) + atomic `submit_grn()` (Manual Safety Gate #2) |
+| 0011 | `0011_sprint5_grn_schema.sql` | `grn_number_seq` + `generate_grn_number()`, `goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`, append-only triggers, tightened post-draft `purchase_order_items.received_qty` guard |
+| 0010 | `0010_sprint4_rls_and_procurement_rpcs.sql` | RLS for purchase orders, packaging transfer RPC, PO create/replace/approve/send/cancel RPCs |
 | 0009 | `0009_sprint4_procurement_and_transfers.sql` | `po_type`/`po_status` enums, `po_number_seq`, `purchase_orders`, `purchase_order_items`, PO state machine + totals triggers |
 | 0008 | `0008_sprint3_rls_and_opening_stock_rpc.sql` | RLS for buyers/offers, `initialize_opening_stock()`, shared ledger helper, direct `opening_balance` guard |
 | 0007 | `0007_sprint3_buyers_offers_and_opening_stock.sql` | Buyers, offers, distributor consignment-location sync/cleanup |
@@ -23,7 +25,7 @@ Update this file before finishing every backend sprint.
 | 0002 | `0002_sprint0_rls_and_ledger_rpc.sql` | Core RLS, `get_my_role()`, `exec_stock_movement()` |
 | 0001 | `0001_sprint0_core_schema.sql` | Enums, users, storage_locations, batches, ledger, balances |
 
-**Next migration number: `0011`** (backend track only; never edit an already-merged migration).
+**Next migration number: `0013`** (backend track only; never edit an already-merged migration).
 
 ---
 
@@ -65,7 +67,10 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `stock_movements` | `item_type`, `item_id`, `batch_id`, `location_id`, `movement_type`, `quantity_change`, `reference_id`, `notes`, `created_by` | **Append-only.** No UPDATE/DELETE/TRUNCATE for any role (policies, grants and trigger). |
 | `stock_balances` | `item_type`, `item_id`, `batch_id`, `location_id`, `on_hand`, `reserved`, `available` | **`available` is generated** (`on_hand - reserved`). `on_hand` / `reserved` change **only** through `exec_stock_movement()`; direct writes are revoked. |
 | `purchase_orders` | `po_number` (unique), `po_type`, `supplier_id`, `delivery_location_id`, `status`, `order_date`, `expected_delivery_date`, `notes`, `subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`, `created_by`, `approved_by`, `approved_at`, `sent_at`, `cancelled_by`, `cancelled_at`, `cancellation_reason` | `po_number` defaults to `generate_po_number()` (`PO-YYYY-NNNN` from `po_number_seq`, never `max()+1`) and is **immutable**. `created_by` is immutable. Totals must be `0` on insert and are **only** written by `recalculate_purchase_order_totals()` while the PO is a draft. `draft -> approved` is admin-only and needs ≥1 line (Gate 1). Header fields (including `notes`) freeze once the PO leaves `draft`. `closed` / `cancelled` are terminal; only drafts may be hard-deleted. Supplier/location compatibility: `finished_goods` → `manufacturer` supplier + `main_office` destination; `packaging` → `packaging_supplier` + `main_office` or `manufacturer` destination. |
-| `purchase_order_items` | `purchase_order_id`, `item_type`, `item_id`, `ordered_qty`, `received_qty`, `unit_price`, `gst_pct` (default 18), `hsn_code` | `line_subtotal` / `line_tax` / `line_total` are **generated** stored columns — never write them. Unique per (PO, item_type, item_id). Lines lock their parent `for update`; insert/delete is draft-only, and after release **only `received_qty`** may change (GRN receiving, Sprint 5). `item_type` must match the parent `po_type` (`finished_goods` → `product`, `packaging` → `packaging`). |
+| `purchase_order_items` | `purchase_order_id`, `item_type`, `item_id`, `ordered_qty`, `received_qty`, `unit_price`, `gst_pct` (default 18), `hsn_code` | `line_subtotal` / `line_tax` / `line_total` are **generated** stored columns — never write them. Unique per (PO, item_type, item_id). Lines lock their parent `for update`; insert/delete is draft-only. After release **only `received_qty`** may change, and only while the PO is `sent` / `partially_received`; it may never decrease, never exceed `ordered_qty`, and can never move on `approved` / `closed` / `cancelled` POs (0011). `id` / `created_at` are frozen post-draft. `item_type` must match the parent `po_type` (`finished_goods` → `product`, `packaging` → `packaging`). |
+| `goods_receipt_notes` | `grn_number` (unique), `purchase_order_id`, `supplier_id`, `delivery_location_id`, `received_date`, `supplier_invoice_number`, `notes`, `received_by` | **Append-only** (no UPDATE/DELETE for any role). `grn_number` defaults to `generate_grn_number()` (`GRN-YYYY-NNNN` from `grn_number_seq`, never `max()+1`) and is immutable. `received_by` is `auth.uid()` at `submit_grn()` time. Only `submit_grn()` writes this table. |
+| `grn_items` | `grn_id`, `purchase_order_item_id`, `item_type`, `item_id`, `batch_id`, `received_qty`, `damaged_qty`, `packaging_wastage_qty`, `unit_cost` | **Append-only.** `received_qty + damaged_qty > 0`; product lines require `batch_id`, packaging lines require `batch_id is null` **and** `packaging_wastage_qty = 0`; unique per (GRN, PO line). `unit_cost` snapshots `purchase_order_items.unit_price`. Only `submit_grn()` writes this table. |
+| `grn_packaging_deductions` | `grn_id`, `factory_location_id`, `packaging_material_id`, `used_qty`, `wastage_qty`, `total_deducted_qty` (generated), `used_movement_id`, `wastage_movement_id` | **Append-only** immutable snapshot of the factory packaging a GRN consumed, so GRN detail/history never drifts when a BOM changes. `total_deducted_qty = used_qty + wastage_qty` is **generated**; `used_qty + wastage_qty > 0`; unique per (GRN, material). Only `submit_grn()` writes this table. |
 
 ---
 
@@ -89,6 +94,9 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `stock_balances` | SELECT only | SELECT only | SELECT only |
 | `purchase_orders` | Full CRUD | SELECT only | **No access** |
 | `purchase_order_items` | Full CRUD | SELECT only | **No access** |
+| `goods_receipt_notes` | SELECT only | SELECT only | **No access** |
+| `grn_items` | SELECT only | SELECT only | **No access** |
+| `grn_packaging_deductions` | SELECT only | SELECT only | **No access** |
 
 RLS is the source of truth. Server actions add friendly pre-checks but never widen these rules.
 
@@ -237,6 +245,7 @@ importPackagingBatch(input: BulkImportInput<PackagingImportRow>): Promise<Action
 importProductsBatch(input: BulkImportInput<ProductImportRow>): Promise<ActionResult<BulkImportResult>>
 importBuyersBatch(input: BulkImportInput<BuyerImportRow>): Promise<ActionResult<BulkImportResult>>
 importOpeningStockBatch(input: BulkImportInput<OpeningStockImportRow>): Promise<ActionResult<BulkImportResult>>
+listRecentBatches(filter?: RecentBatchesFilter): Promise<ActionResult<RecentBatchItem[]>>   // admin, editor
 ```
 
 `InitializeOpeningStockInput` = `{ p_location_id: uuid; p_item_type: 'product'|'packaging'; p_item_id: uuid; p_quantity: int > 0; p_batch_number?: string|null; p_manufacture_date?: 'YYYY-MM-DD'|null; p_expiry_date?: 'YYYY-MM-DD'|null; p_batch_mrp?: number > 0|null; p_notes?: string|null (≤2000) }`.
@@ -244,6 +253,10 @@ importOpeningStockBatch(input: BulkImportInput<OpeningStockImportRow>): Promise<
 
 `BulkImportInput<T>` = `{ rows: T[]; dryRun?: boolean }`.
 `BulkImportResult` = `{ rows: Array<{ rowNumber: number; status: 'valid'|'duplicate'|'error'|'imported'; message: string }>; summary: { total: number; valid: number; duplicate: number; error: number; imported: number } }`.
+
+`RecentBatchItem` = `{ stock_movement_id, location_id, location_name, item_type, item_id, item_code, item_name, unit_of_measure, batch_id, batch_number, mfg_date, expiry_date, batch_mrp, quantity, created_by, created_by_name, created_at }`.
+
+`listRecentBatches()` reads the newest `stock_movements` rows with `movement_type = 'opening_balance'` (optional `location_id`, `limit` 1–200 default 20, newest first), then joins location, product `sku_code` / packaging `packaging_code`, item name, `unit_of_measure` and batch number/mfg/expiry/MRP. It returns `[]` when nothing has been initialized and is available to `admin` + `editor` (unlike the importers themselves, which stay admin-only).
 
 Row shapes:
 - `SupplierImportRow` = `{ name; supplier_type; gstin?; contact_name?; contact_email?; phone?; lead_time_days?; is_active? }`
@@ -253,6 +266,8 @@ Row shapes:
 - `OpeningStockImportRow` = `{ location_name; item_type; sku_code?; packaging_code?; quantity; batch_number?; manufacture_date?; expiry_date?; batch_mrp?; notes? }`
 
 All importers are admin-only, write nothing in dry-run mode, trim strings/BOM while preserving EAN variant suffixes such as `8906127050060(1)`, resolve foreign keys by `default_supplier_name`, `default_manufacturer_name`, `location_name`, `sku_code` and `packaging_code`, skip duplicates per row (including duplicates earlier in the same uploaded array), and mark opening-stock RPC `23505` errors as `status: 'duplicate'`. Opening-stock validation also checks active products/materials, pack-on-order kits, expiry/MRP conflicts against existing and earlier-in-sheet batches, uses the `stock_movements` ledger (`movement_type = 'opening_balance'`) for duplicate detection instead of `on_hand > 0`, and inherits a known batch MRP when `batch_mrp` is omitted (including when `default_mrp = 0`).
+
+Every PostgREST/RPC failure inside the importers (and `initializeOpeningStock`) is now funnelled through `toSafeActionError()`, so raw table/constraint/RLS strings never reach the UI while the intentional per-row validation and duplicate messages are preserved.
 
 ### `src/modules/procurement/` (Sprint 4)
 
@@ -268,17 +283,30 @@ Payload types live in `src/modules/procurement/types.ts` (import them from the f
 - `FactoryPackagingBalanceGroup` — `{ location_id, location_name, supplier_id, supplier_name, items: FactoryPackagingBalanceItem[] }` (`supplier_*` are `null` for viewers)
 - `FactoryPackagingBalanceItem` — `packaging_material_id, packaging_code, name, category, unit_of_measure, reorder_point, on_hand, reserved, available`
 - `PackagingTransferHistoryItem` — `transfer_id, packaging_material_id, packaging_code, item_name, quantity, from_location_id, from_location_name, to_location_id, to_location_name, notes, transferred_by, transferred_by_name, created_at`
+- `PackagingBalanceAtLocationItem` — `packaging_material_id, packaging_code, name, category, unit_of_measure, on_hand, reserved, available` (one location only; the transfer drawer's Main Office source hint)
 - `FactoryPackagingSufficiency` — `{ supplier_id, supplier_name, factory_location_id, factory_location_name, lines: FactoryPackagingSufficiencyLine[], has_shortage }`
 - `FactoryPackagingSufficiencyLine` — `packaging_material_id, packaging_code, name, required_qty, factory_available_qty, main_office_available_qty, shortage_qty, sufficient`
-- `ReorderQueueItem` — `item_type, item_id, code, name, unit_of_measure, location_id, location_name, on_hand, reserved, available_qty, incoming_po_qty, reorder_point, suggested_order_qty, default_supplier_id, default_supplier_name`
+- `ReorderQueueItem` — `item_type, item_id, code, name, unit_of_measure, location_id, location_name, on_hand, reserved, available_qty, incoming_po_qty, reorder_point, suggested_order_qty, default_supplier_id, default_supplier_name, last_purchase_rate`
+- `ReceivablePurchaseOrder` — `{ id, po_number, po_type, status, supplier_id, supplier_name, delivery_location_id, delivery_location_name, order_date, expected_delivery_date, notes, item_count, remaining_qty_total, items: ReceivablePurchaseOrderLine[] }`
+- `ReceivablePurchaseOrderLine` — `purchase_order_item_id, item_type, item_id, item_code, item_name, unit_of_measure, ordered_qty, received_qty, remaining_qty, unit_price, requires_batch`
+- `GrnPreviewResult` — `{ purchase_order_id, po_number, po_type, po_status, supplier_id, supplier_name, delivery_location_id, delivery_location_name, factory_location_id, factory_location_name, next_status, items: GrnProjectedStockDelta[], packaging_deductions: GrnPackagingDeductionPreview[], has_shortage }`
+- `GrnProjectedStockDelta` — `purchase_order_item_id, item_type, item_id, item_code, item_name, destination_location_id, destination_location_name, current_on_hand, received_qty, projected_on_hand`
+- `GrnPackagingDeductionPreview` — `packaging_material_id, packaging_code, name, unit_of_measure, current_available, used_qty, wastage_qty, total_deduction, projected_remaining, shortage_qty, sufficient`
+- `GrnListItem` — `id, grn_number, purchase_order_id, po_number, po_type, supplier_id, supplier_name, delivery_location_id, delivery_location_name, received_date, supplier_invoice_number, notes, received_by, received_by_name, item_count, received_qty_total, damaged_qty_total, packaging_wastage_qty_total, created_at`
+- `GrnDetailLine` — `id, purchase_order_item_id, item_type, item_id, item_code, item_name, unit_of_measure, batch_id, batch_number, mfg_date, expiry_date, batch_mrp, ordered_qty, po_received_qty, received_qty, damaged_qty, packaging_wastage_qty, unit_cost, created_at`
+- `GrnPackagingDeductionDetail` — `id, grn_id, factory_location_id, factory_location_name, packaging_material_id, packaging_code, name, unit_of_measure, used_qty, wastage_qty, total_deducted_qty, used_movement_id, wastage_movement_id, created_at`
+- `GrnDetail` — `GrnListItem & { items: GrnDetailLine[]; packaging_deductions: GrnPackagingDeductionDetail[] }`
 
 `src/modules/procurement/transfers.ts`
 
 ```ts
 transferPackagingToFactory(input: PackagingTransferInput): Promise<ActionResult<PackagingTransferResult>>            // admin, editor
 listFactoryPackagingBalances(filter?: FactoryPackagingBalancesFilter): Promise<ActionResult<FactoryPackagingBalanceGroup[]>> // admin, editor, viewer
+listPackagingBalancesAtLocation(locationId: string): Promise<ActionResult<PackagingBalanceAtLocationItem[]>>           // admin, editor
 listPackagingTransferHistory(filter?: PackagingTransferHistoryFilter): Promise<ActionResult<PackagingTransferHistoryItem[]>> // admin, editor
 ```
+
+`listPackagingBalancesAtLocation()` validates the UUID (`"location_id: Must be a valid UUID"`), verifies the location exists (`"Storage location not found."`), returns every active packaging material (plus inactive ones that still hold a balance) with `on_hand / reserved / available` at **that** location, sums any balance rows defensively and pages the read through `fetchAllPages`. Errors propagate through `toSafeActionError()`.
 
 `src/modules/procurement/purchase-orders.ts`
 
@@ -296,11 +324,31 @@ deleteDraftPurchaseOrder(poId: string): Promise<ActionResult<{ id: string }>>   
 checkFactoryPackagingSufficiency(input: FactoryPackagingSufficiencyInput): Promise<ActionResult<FactoryPackagingSufficiency>> // admin, editor
 ```
 
+`listPurchaseOrders()` now accepts `offset` (int ≥ 0, applied as `.range(offset, offset + limit - 1)`, default `limit = 100`) and `search` matches **supplier name** in addition to `po_number` and `notes` (supplier names are resolved with an `ilike` lookup, capped at 200 matches, then OR-ed into the PO filter).
+
 `src/modules/procurement/reorder-queue.ts`
 
 ```ts
 getReorderQueue(filter?: ReorderQueueFilter): Promise<ActionResult<ReorderQueueItem[]>>                // admin, editor
 ```
+
+`last_purchase_rate` is the `unit_price` of the newest **non-cancelled** `purchase_order_items` row for that `(item_type, item_id)`, ordered by PO `order_date desc, created_at desc, id desc`; `null` when the item has never been ordered. The lookup pages both reads with `fetchAllPages` and only fetches lines for the queued items.
+
+`src/modules/procurement/grns.ts` (Sprint 5)
+
+```ts
+listReceivablePurchaseOrders(filter?: PurchaseOrderFilter): Promise<ActionResult<ReceivablePurchaseOrder[]>>   // admin, editor
+previewGrnImpact(input: GrnPreviewInput): Promise<ActionResult<GrnPreviewResult>>                               // admin, editor
+submitGrn(input: SubmitGrnInput): Promise<ActionResult<GrnDetail>>                                              // admin, editor — Gate 2
+listGrns(filter?: GrnFilter): Promise<ActionResult<GrnListItem[]>>                                              // admin, editor
+getGrnDetail(grnId: string): Promise<ActionResult<GrnDetail>>                                                   // admin, editor
+```
+
+- `listReceivablePurchaseOrders()` returns only `status in ('sent','partially_received')` POs, ordered newest first, with `remaining_qty = ordered_qty - received_qty` per line. Lines with `remaining_qty = 0` are dropped, and a PO with no remaining lines is omitted. `filter.status` is ignored.
+- `previewGrnImpact()` is a **read-only** preview: it never writes. It returns the destination stock delta per PO line (`current_on_hand` summed across every batch at the delivery location → `projected_on_hand`), the projected PO `next_status` (`closed` when every line reaches `ordered_qty`, else `partially_received` when any line has receipts, else the current status), and — for `finished_goods` POs — the per-material factory packaging preview (`used_qty = (received + damaged) * qty_per_unit`, `wastage_qty = packaging_wastage_qty * qty_per_unit`, `current_available`, `projected_remaining`, `shortage_qty`, `sufficient`). A structurally invalid line (not on the PO / duplicate / over-receive) returns an `error` string.
+- `submitGrn()` validates with Zod, calls the `submit_grn` RPC and returns the full `GrnDetail`.
+- `listGrns()` supports `purchase_order_id`, `supplier_id`, `po_type`, `search` (matches `grn_number`, `supplier_invoice_number`, supplier name and PO `po_number`), `limit` (1–500, default 50) and `offset`. Ordering is `received_date desc, created_at desc, id asc`.
+- `getGrnDetail()` returns the header plus line items (SKU/code, name, batch number, mfg/expiry, MRP, `ordered_qty`, cumulative `po_received_qty`, this GRN's `received_qty / damaged_qty / packaging_wastage_qty`, `unit_cost`) and the immutable `packaging_deductions` snapshot.
 
 `src/modules/procurement/schemas.ts` (Zod, all `.strict()` where applicable):
 
@@ -315,16 +363,22 @@ sanitizeSearch(value: string): string
 purchaseOrderItemInputSchema                                // { item_id: uuid; ordered_qty: int > 0; unit_price: money; gst_pct?: 0–100 (default 18); hsn_code?: string|null (≤20) }
 createPurchaseOrderSchema                                   // { po_type; supplier_id; delivery_location_id; order_date; expected_delivery_date?: date|null; notes?: string|null (≤2000); items: ≥1, unique item_id, expected_delivery_date >= order_date }
 updateDraftPurchaseOrderSchema                              // partial: { order_date?; expected_delivery_date?; delivery_location_id?; notes? }
-purchaseOrderFilterSchema                                   // { status?; po_type?; supplier_id?; delivery_location_id?; search? (≤200); limit?: 1–500 }
+purchaseOrderFilterSchema                                   // { status?; po_type?; supplier_id?; delivery_location_id?; search? (≤200); limit?: 1–500; offset?: int ≥ 0 }
 packagingTransferSchema                                     // { packaging_material_id; from_location_id; to_location_id; quantity: int > 0; notes? } — from ≠ to
 packagingTransferHistoryFilterSchema                        // { packaging_material_id?; location_id?; limit? }
 factoryPackagingBalancesFilterSchema                        // { supplier_id?; category?; search?; only_in_stock?; limit? }
 factoryPackagingSufficiencyInputSchema                      // { supplier_id, items: [{ product_id, ordered_qty }] } | { purchase_order_id }
 reorderQueueFilterSchema                                    // { item_type?; search?; limit? }
+grnLineInputSchema                                          // { purchase_order_item_id: uuid; received_qty: int 0–1,000,000; damaged_qty?: int ≥0 (default 0); packaging_wastage_qty?: int ≥0 (default 0); batch_number?: string|null (≤120, "" → null); mfg_date?: date|null; expiry_date?: date|null; batch_mrp?: number 0–99,999,999.99|null (≤2dp) } — received + damaged > 0, expiry_date ≥ mfg_date
+submitGrnInputSchema                                        // { purchase_order_id: uuid; received_date: date; supplier_invoice_number?: string|null (≤120); notes?: string|null (≤2000); items: ≥1 unique purchase_order_item_id }
+grnPreviewInputSchema                                       // { purchase_order_id: uuid; items?: [{ purchase_order_item_id: uuid; received_qty: int ≥0; damaged_qty?: int ≥0 (default 0); packaging_wastage_qty?: int ≥0 (default 0) }] } — items default to []
+grnFilterSchema                                             // { purchase_order_id?; supplier_id?; po_type?; search? (≤200); limit?; offset? }
+packagingBalancesAtLocationFilterSchema                     // { location_id: uuid }
+recentBatchesFilterSchema                                   // { location_id?: uuid; limit?: int 1–200 }
 formatZodError(error: ZodError): string
 ```
 
-Types exported by the schemas file: `PurchaseOrderItemInput`, `PurchaseOrderItemsInput`, `CreatePurchaseOrderInput`, `UpdateDraftPurchaseOrderInput`, `PurchaseOrderFilter`, `PackagingTransferInput`, `PackagingTransferHistoryFilter`, `FactoryPackagingBalancesFilter`, `FactoryPackagingSufficiencyInput`, `ReorderQueueFilter`.
+Types exported by the schemas file: `PurchaseOrderItemInput`, `PurchaseOrderItemsInput`, `CreatePurchaseOrderInput`, `UpdateDraftPurchaseOrderInput`, `PurchaseOrderFilter`, `PackagingTransferInput`, `PackagingTransferHistoryFilter`, `FactoryPackagingBalancesFilter`, `FactoryPackagingSufficiencyInput`, `ReorderQueueFilter`, `GrnLineInput`, `SubmitGrnInput`, `GrnPreviewInput`, `GrnFilter`, `PackagingBalancesAtLocationFilter`, `RecentBatchesFilter`.
 
 Behaviour notes:
 
@@ -352,10 +406,14 @@ Behaviour notes:
 | `approve_purchase_order` | `(p_po_id uuid)` → `purchase_orders` | `admin` | **Manual Safety Gate #1.** Locks the PO, requires `draft` + ≥1 line, re-verifies supplier and delivery location are active, then sets `status = 'approved'`, `approved_by = auth.uid()`, `approved_at = now()`. |
 | `mark_purchase_order_sent` | `(p_po_id uuid)` → `purchase_orders` | `admin` | Locks the PO, requires `approved`, sets `status = 'sent'` and `sent_at = now()`. |
 | `cancel_purchase_order` | `(p_po_id uuid, p_reason text)` → `purchase_orders` | `admin` | Locks the PO, requires a non-empty trimmed reason and `status in ('draft','approved','sent')` with **zero** received quantity across all lines, then stamps `cancelled_by` / `cancelled_at` / `cancellation_reason`. |
+| `generate_grn_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `GRN-YYYY-NNNN` from `public.grn_number_seq`, padded to at least 4 digits and never truncated. Only `submit_grn()` (and the `goods_receipt_notes.grn_number` default) calls it. |
+| `submit_grn` | `(p_purchase_order_id uuid, p_received_date date, p_supplier_invoice_number text?, p_notes text?, p_items jsonb?)` → table `(grn_id, grn_number, po_status)` | `admin`, `editor` | **Manual Safety Gate #2.** One atomic transaction: authorise → lock the PO `for update` → require `sent` / `partially_received` → validate the receipt date, delivery location and (for finished goods) the manufacturer's active factory → validate every JSON line (belongs to the PO, non-negative integers, `received + damaged > 0`, no over-receive, product batch number/mfg/expiry/MRP, no batch fields or wastage on packaging) → aggregate the packaging BOM and `pg_advisory_xact_lock` every `hashtext('stock:' <material> ':' <factory>)` slot in material-id order → insert the GRN header → upsert/lock each `(product, batch)` and insert `grn_items` → post `stock_in` for `received_qty` to the delivery location and bump `purchase_order_items.received_qty` → deduct `(received + damaged) * qty_per_unit` as `packaging_used` and `packaging_wastage_qty * qty_per_unit` as `wastage` from the factory, snapshotting `grn_packaging_deductions` → advance the PO to `partially_received` / `closed`. A shortage of any factory material raises `'Insufficient factory packaging: <code> (<name>) requires <n> but only <available> available at the factory'` (`P0001`) and rolls the whole GRN back. |
 
-Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `products_prevent_delete_referenced_by_po`, `packaging_materials_prevent_delete_referenced_by_po`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `purchase_orders_validate`, `purchase_orders_validate_delete`, `purchase_order_items_validate`, `purchase_order_items_recalculate_totals`, `set_updated_at`.
+Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `grn_records_append_only` (`goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`), `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `products_prevent_delete_referenced_by_po`, `packaging_materials_prevent_delete_referenced_by_po`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `purchase_orders_validate`, `purchase_orders_validate_delete`, `purchase_order_items_validate`, `purchase_order_items_recalculate_totals`, `set_updated_at`.
 
 PO state machine: `draft → approved | cancelled`, `approved → sent | cancelled`, `sent → partially_received | closed | cancelled`, `partially_received → closed`; `closed` and `cancelled` are terminal. Cancelling after release requires every line to have `received_qty = 0`. `po_number` and `created_by` are immutable, and `po_type` / `supplier_id` / `delivery_location_id` / `order_date` / `expected_delivery_date` / `notes` freeze once the PO leaves `draft`.
+
+Post-draft `received_qty` (0011): once a PO leaves `draft`, only `received_qty` may change, and only while the PO is `sent` or `partially_received`; it may not decrease, may not exceed the line's `ordered_qty`, and is rejected with `22023` on `approved`, `closed` or `cancelled` POs. `id` and `created_at` are frozen. GRN tables are append-only: any UPDATE/DELETE raises `'GRN records are append-only and cannot be modified or deleted'` (`42501`).
 
 Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are **system-owned**: they must be `0` on insert and may only change while the PO is a draft, written by `recalculate_purchase_order_totals()` (which fires on `purchase_order_items` insert/delete or an update of `ordered_qty` / `unit_price` / `gst_pct`). Direct PostgREST/SQL writes are rejected with `22023`, and `purchase_order_items.purchase_order_id` can never be changed after insert. A PO line also takes a `FOR KEY SHARE` lock on its product/packaging master row, so a catalog delete cannot race past the PO-reference guard.
 
@@ -392,6 +450,8 @@ Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are
 - `"valid_to must be on or after valid_from."`
 - `"Opening balance movements must be created via initialize_opening_stock()"`.
 - Procurement domain errors pass through verbatim: `"Only draft purchase orders can be edited"`, `"Only draft purchase orders can be approved (current status: …)"`, `"Cannot approve a purchase order with no line items"`, `"A cancellation reason is required"`, `"Cannot cancel purchase order … because stock has already been received"`, `"Finished-goods purchase orders require a manufacturer supplier"`, `"Packaging purchase orders require a packaging supplier"`, `"Packaging transfers must start at the main office"`, `"Packaging transfers must end at a manufacturer factory location"`, `"Cannot change po_type while line items of the other item type exist"`, `"purchase_order_id cannot be changed on a purchase order line item"`, `"Purchase order totals are calculated by the system and cannot be set directly"`, `"Purchase order totals can only change while the order is a draft"`, `"Cannot delete product because it is referenced by a purchase order. Deactivate it instead."`, `"Cannot delete packaging material because it is referenced by a purchase order. Deactivate it instead."`.
+- GRN (Gate 2) domain errors pass through verbatim: `"Only sent or partially received purchase orders can be received via GRN (current status: …)"`, `"A received date is required for a goods receipt note"`, `"Received date … cannot be before the purchase order date …"`, `"Delivery location … is inactive; update the purchase order first"`, `"Supplier … does not have a linked factory location"`, `"Factory location … is inactive; update the supplier first"`, `"A goods receipt note needs at least one line item"`, `"Duplicate purchase order line … in the goods receipt note"`, `"Purchase order line … does not belong to purchase order …"`, `"received_qty must be a non-negative whole number for line …"`, `"damaged_qty must be a non-negative whole number for line …"`, `"packaging_wastage_qty must be a non-negative whole number for line …"`, `"Each GRN line must record at least one received or damaged unit (line …)"`, `"Received quantity exceeds remaining ordered quantity for line … (ordered …, already received …, submitting …)"`, `"Pack-on-order combo kits cannot be received via GRN; receive their components instead"`, `"Batch number is required for product line …"`, `"Expiry date is required for product line …"`, `"Expiry date must be on or after the manufacture date for line …"`, `"Batch MRP must be greater than zero for line …"`, `"Packaging is not batch-tracked; batch fields must be empty for line …"`, `"Packaging lines cannot record packaging wastage for line …"`, `"Batch … already exists with different manufacture date, expiry date or MRP"`, `"Insufficient factory packaging: <code> (<name>) requires <n> but only <available> available at the factory"`.
+- GRN naming/validation messages: `"Invalid goods receipt note id."`, `"Goods receipt note not found."`, `"Purchase order line does not belong to this purchase order."`, `"Each purchase order line may only appear once on a GRN."`, `"Supplier does not have a linked factory location."`, `"Only sent or partially received purchase orders can be received via GRN."`
 - Anything else (duplicate key, FK in use, RLS denial, CHECK failure) is replaced by `toSafeActionError()` with one of: `"A record with these details already exists."`, `"This record is still referenced by other data and cannot be changed."`, `"You do not have permission to perform this action."`, `"Some of the submitted values are invalid."`, `"A required field is missing."`, or the action's own fallback. Raw constraint/table/policy names are never returned.
 
 **Behaviour the UI must respect**
@@ -405,3 +465,15 @@ Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are
 - `purchase_order_items` line totals are generated; send only `item_id`, `ordered_qty`, `unit_price`, `gst_pct`, `hsn_code`. After release only `received_qty` changes (Sprint 5 GRN).
 - Packaging transfers always run Main Office → manufacturer factory through `transferPackagingToFactory()`; pair the two ledger legs by the returned `transfer_id`.
 - Treat `{ data, error }` as mutually exclusive: render `error` as-is, otherwise use `data`.
+
+**Sprint 5 (Gate 2 — goods receipt)**
+
+- **Quick Receive drawer:** call `listReceivablePurchaseOrders()` for the PO dropdown (only `sent` / `partially_received`), pre-fill `remaining_qty`, and never let a user type more than `remaining_qty` (`requires_batch = true` on product lines → collect batch number, mfg date, expiry date and batch MRP; packaging lines must not send batch fields or `packaging_wastage_qty > 0`).
+- Call `previewGrnImpact()` on every edit to show destination stock deltas, the projected PO status and the per-material factory packaging deduction (`current_available`, `used_qty`, `wastage_qty`, `total_deduction`, `projected_remaining`, `shortage_qty`, `sufficient`) before the operator confirms. A `has_shortage` preview will be rejected by `submitGrn()`.
+- Submitting goes through `submitGrn()` only — there is **no** direct `INSERT`/`UPDATE`/`DELETE` grant on the GRN tables, and the rows are append-only. Render the returned `GrnDetail` (and the `submit_grn` domain errors) verbatim.
+- **Buying → GRN History:** use `listGrns({ search, po_type, supplier_id, purchase_order_id, limit, offset })` for the table, then `getGrnDetail(grnId)` for the drawer. `packaging_deductions` is the frozen consumption snapshot: display it as stored rather than recomputing against the current BOM.
+- **Transfer drawer Main Office hint:** `listPackagingBalancesAtLocation(mainOfficeLocationId)` returns the exact `available` per material at the source location (0 when no balance row exists), so the drawer can block impossible transfers client-side before the RPC rejects them.
+- **`/onboarding` Recent Batches:** `listRecentBatches({ location_id?, limit? })` replaces the session-only list; it is the `opening_balance` ledger joined with location, item code/name and batch details, newest first.
+- `getReorderQueue()` items now carry `last_purchase_rate` (newest non-cancelled PO rate, `null` when never ordered) — use it to pre-fill "Generate PO" instead of `0`.
+- `listPurchaseOrders()` supports `offset` for paging and matches supplier names in `search`.
+- Viewers can read neither the GRN tables nor the PO tables; `submit_grn` rejects them with `42501`. Editors can submit GRNs but still cannot approve/release POs or edit masters.

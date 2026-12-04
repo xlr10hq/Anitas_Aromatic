@@ -312,6 +312,7 @@ export async function getReorderQueue(
         default_supplier_name: product.default_manufacturer_id
           ? (supplierNames.get(product.default_manufacturer_id) ?? null)
           : null,
+        last_purchase_rate: null,
       },
       headroom: totals.available + incoming - product.reorder_point,
     });
@@ -355,9 +356,124 @@ export async function getReorderQueue(
         default_supplier_name: material.default_supplier_id
           ? (supplierNames.get(material.default_supplier_id) ?? null)
           : null,
+        last_purchase_rate: null,
       },
       headroom: totals.available + incoming - material.reorder_point,
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Last purchase rate: newest non-cancelled PO line per (item_type, item_id)
+  // -------------------------------------------------------------------------
+  const queuedItemIds = Array.from(new Set(queue.map((entry) => entry.item.item_id)));
+
+  if (queuedItemIds.length > 0) {
+    const pricedOrdersResult = await fetchAllPages<{
+      id: string;
+      order_date: string;
+      created_at: string;
+    }>(() =>
+      supabase
+        .from("purchase_orders")
+        .select("id,order_date,created_at")
+        .neq("status", "cancelled")
+        .order("id", { ascending: true }),
+    );
+
+    if (pricedOrdersResult.error) {
+      return {
+        data: null,
+        error: toSafeActionError(
+          pricedOrdersResult.error,
+          "Could not load the purchase order history for pricing.",
+        ),
+      };
+    }
+
+    const poMetaById = new Map(
+      pricedOrdersResult.data.map((order) => [order.id, order] as const),
+    );
+
+    if (poMetaById.size > 0) {
+      // Filter by item only: a `.in()` on every non-cancelled PO id would blow
+      // past the URL length limit on a long PO history. Cancelled orders are
+      // dropped below through the PO meta map.
+      const pricedItemsResult = await fetchAllPages<{
+        id: string;
+        purchase_order_id: string;
+        item_type: ItemType;
+        item_id: string;
+        unit_price: number;
+      }>(() =>
+        supabase
+          .from("purchase_order_items")
+          .select("id,purchase_order_id,item_type,item_id,unit_price")
+          .in("item_id", queuedItemIds)
+          .order("id", { ascending: true }),
+      );
+
+      if (pricedItemsResult.error) {
+        return {
+          data: null,
+          error: toSafeActionError(
+            pricedItemsResult.error,
+            "Could not load the last purchase rates.",
+          ),
+        };
+      }
+
+      type PricedCandidate = {
+        key: string;
+        unit_price: number;
+        order_date: string;
+        po_created_at: string;
+        po_id: string;
+      };
+
+      const candidates: PricedCandidate[] = [];
+
+      for (const item of pricedItemsResult.data) {
+        const order = poMetaById.get(item.purchase_order_id);
+
+        if (!order) {
+          continue;
+        }
+
+        candidates.push({
+          key: `${item.item_type}:${item.item_id}`,
+          unit_price: item.unit_price,
+          order_date: order.order_date,
+          po_created_at: order.created_at,
+          po_id: order.id,
+        });
+      }
+
+      // Newest purchase order first; the first hit per item wins.
+      candidates.sort((a, b) => {
+        if (a.order_date !== b.order_date) {
+          return a.order_date < b.order_date ? 1 : -1;
+        }
+
+        if (a.po_created_at !== b.po_created_at) {
+          return a.po_created_at < b.po_created_at ? 1 : -1;
+        }
+
+        return a.po_id < b.po_id ? 1 : -1;
+      });
+
+      const lastRateByKey = new Map<string, number>();
+
+      for (const candidate of candidates) {
+        if (!lastRateByKey.has(candidate.key)) {
+          lastRateByKey.set(candidate.key, candidate.unit_price);
+        }
+      }
+
+      for (const entry of queue) {
+        entry.item.last_purchase_rate =
+          lastRateByKey.get(`${entry.item.item_type}:${entry.item.item_id}`) ?? null;
+      }
+    }
   }
 
   queue.sort((a, b) => {
