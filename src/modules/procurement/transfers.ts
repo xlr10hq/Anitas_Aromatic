@@ -2,6 +2,8 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { toSafeActionError } from "@/modules/shared/errors";
+import { fetchAllPages } from "@/modules/shared/pagination";
+import type { MovementType } from "@/types/database";
 
 import { requireProcurementRole } from "./auth";
 import {
@@ -174,21 +176,34 @@ export async function listFactoryPackagingBalances(
       .map((material) => [material.id, material] as const),
   );
 
-  const { data: balances, error: balancesError } = await supabase
-    .from("stock_balances")
-    .select("item_id,location_id,on_hand,reserved")
-    .eq("item_type", "packaging")
-    .in(
-      "location_id",
-      scopedLocations.map((location) => location.id),
-    );
+  const balancesResult = await fetchAllPages<{
+    item_id: string;
+    location_id: string;
+    on_hand: number;
+    reserved: number;
+  }>(() =>
+    supabase
+      .from("stock_balances")
+      .select("item_id,location_id,on_hand,reserved")
+      .eq("item_type", "packaging")
+      .in(
+        "location_id",
+        scopedLocations.map((location) => location.id),
+      )
+      .order("id", { ascending: true }),
+  );
 
-  if (balancesError) {
+  if (balancesResult.error) {
     return {
       data: null,
-      error: toSafeActionError(balancesError, "Could not load factory packaging balances."),
+      error: toSafeActionError(
+        balancesResult.error,
+        "Could not load factory packaging balances.",
+      ),
     };
   }
+
+  const balances = balancesResult.data;
 
   const groups = new Map<string, FactoryPackagingBalanceGroup>();
 
@@ -274,25 +289,83 @@ export async function listPackagingTransferHistory(
   }
 
   const limit = parsed.data.limit ?? 50;
+  const { location_id, packaging_material_id } = parsed.data;
 
-  const query = supabase
+  // 1. Pick the matching transfer references FIRST, so the display limit can
+  // never split a pair at the boundary.
+  let referenceQuery = supabase
     .from("stock_movements")
-    .select(
-      "id,item_id,location_id,movement_type,quantity_change,reference_id,notes,created_by,created_at",
-    )
+    .select("reference_id")
     .eq("item_type", "packaging")
-    .in("movement_type", ["transfer_out", "transfer_in"])
+    .not("reference_id", "is", null);
+
+  if (location_id) {
+    // A given location participates in at most one leg of a transfer.
+    referenceQuery = referenceQuery
+      .eq("location_id", location_id)
+      .in("movement_type", ["transfer_out", "transfer_in"]);
+  } else {
+    // Count each transfer once via its outbound leg.
+    referenceQuery = referenceQuery.eq("movement_type", "transfer_out");
+  }
+
+  if (packaging_material_id) {
+    referenceQuery = referenceQuery.eq("item_id", packaging_material_id);
+  }
+
+  const { data: referenceRows, error: referenceError } = await referenceQuery
     .order("created_at", { ascending: false })
-    .limit(limit * 2);
+    .order("id", { ascending: false })
+    .limit(limit);
 
-  const { data: movements, error } = parsed.data.packaging_material_id
-    ? await query.eq("item_id", parsed.data.packaging_material_id)
-    : await query;
-
-  if (error) {
+  if (referenceError) {
     return {
       data: null,
-      error: toSafeActionError(error, "Could not load the packaging transfer history."),
+      error: toSafeActionError(referenceError, "Could not load the packaging transfer history."),
+    };
+  }
+
+  const referenceIds: string[] = [];
+
+  for (const row of referenceRows ?? []) {
+    if (row.reference_id && !referenceIds.includes(row.reference_id)) {
+      referenceIds.push(row.reference_id);
+    }
+  }
+
+  if (referenceIds.length === 0) {
+    return { data: [], error: null };
+  }
+
+  // 2. Fetch BOTH legs for exactly those references (paged past the 1,000 cap).
+  interface TransferMovementRow {
+    id: string;
+    item_id: string;
+    location_id: string;
+    movement_type: MovementType;
+    quantity_change: number;
+    reference_id: string | null;
+    notes: string | null;
+    created_by: string | null;
+    created_at: string;
+  }
+
+  const legsResult = await fetchAllPages<TransferMovementRow>(() =>
+    supabase
+      .from("stock_movements")
+      .select(
+        "id,item_id,location_id,movement_type,quantity_change,reference_id,notes,created_by,created_at",
+      )
+      .in("reference_id", referenceIds)
+      .in("movement_type", ["transfer_out", "transfer_in"])
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true }),
+  );
+
+  if (legsResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(legsResult.error, "Could not load the packaging transfer history."),
     };
   }
 
@@ -309,7 +382,7 @@ export async function listPackagingTransferHistory(
 
   const transfers = new Map<string, TransferAccumulator>();
 
-  for (const movement of movements ?? []) {
+  for (const movement of legsResult.data) {
     if (!movement.reference_id) {
       continue;
     }
@@ -328,6 +401,8 @@ export async function listPackagingTransferHistory(
     if (movement.movement_type === "transfer_out") {
       existing.quantity = Math.abs(movement.quantity_change);
       existing.from_location_id = movement.location_id;
+      existing.transferred_by = movement.created_by;
+      existing.notes = movement.notes;
     } else {
       existing.to_location_id = movement.location_id;
 
@@ -343,19 +418,10 @@ export async function listPackagingTransferHistory(
     transfers.set(movement.reference_id, existing);
   }
 
-  const rows = Array.from(transfers.values())
-    .filter((row) => {
-      if (!parsed.data.location_id) {
-        return true;
-      }
-
-      return (
-        row.from_location_id === parsed.data.location_id ||
-        row.to_location_id === parsed.data.location_id
-      );
-    })
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, limit);
+  // Preserve the newest-first order chosen when the references were selected.
+  const rows = referenceIds
+    .map((referenceId) => transfers.get(referenceId))
+    .filter((row): row is TransferAccumulator => Boolean(row));
 
   if (rows.length === 0) {
     return { data: [], error: null };

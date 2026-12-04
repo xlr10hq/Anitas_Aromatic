@@ -2,7 +2,8 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { toSafeActionError } from "@/modules/shared/errors";
-import type { ItemType, PoStatus } from "@/types/database";
+import { fetchAllPages } from "@/modules/shared/pagination";
+import type { ItemType, PoStatus, PoType } from "@/types/database";
 
 import { requireProcurementRole } from "./auth";
 import {
@@ -18,6 +19,8 @@ import type { ActionResult, ReorderQueueItem } from "./types";
  * and cancelled/closed orders will never arrive, so both are ignored.
  */
 const INCOMING_PO_STATUSES: PoStatus[] = ["approved", "sent", "partially_received"];
+
+type BalanceRow = { item_id: string; on_hand: number; reserved: number };
 
 type BalanceTotals = {
   on_hand: number;
@@ -120,19 +123,25 @@ export async function getReorderQueue(
   const [{ data: productBalances, error: productBalancesError }, { data: packagingBalances, error: packagingBalancesError }] =
     await Promise.all([
       includeProducts
-        ? supabase
-            .from("stock_balances")
-            .select("item_id,on_hand,reserved")
-            .eq("item_type", "product")
-            .eq("location_id", mainOffice.id)
-        : Promise.resolve({ data: [], error: null }),
+        ? fetchAllPages<BalanceRow>(() =>
+            supabase
+              .from("stock_balances")
+              .select("item_id,on_hand,reserved")
+              .eq("item_type", "product")
+              .eq("location_id", mainOffice.id)
+              .order("id", { ascending: true }),
+          )
+        : Promise.resolve({ data: [] as BalanceRow[], error: null }),
       includePackaging
-        ? supabase
-            .from("stock_balances")
-            .select("item_id,on_hand,reserved")
-            .eq("item_type", "packaging")
-            .eq("location_id", mainOffice.id)
-        : Promise.resolve({ data: [], error: null }),
+        ? fetchAllPages<BalanceRow>(() =>
+            supabase
+              .from("stock_balances")
+              .select("item_id,on_hand,reserved")
+              .eq("item_type", "packaging")
+              .eq("location_id", mainOffice.id)
+              .order("id", { ascending: true }),
+          )
+        : Promise.resolve({ data: [] as BalanceRow[], error: null }),
     ]);
 
   if (productBalancesError) {
@@ -152,11 +161,20 @@ export async function getReorderQueue(
     };
   }
 
-  // Open purchase orders: only released statuses count towards incoming stock.
-  const { data: openOrders, error: ordersError } = await supabase
-    .from("purchase_orders")
-    .select("id,po_type")
-    .in("status", INCOMING_PO_STATUSES);
+  // Open purchase orders: only released statuses count towards incoming stock,
+  // and only orders delivering into Main Office can relieve a Main Office
+  // shortage (factory-delivered packaging POs must never hide one).
+  const { data: openOrders, error: ordersError } = await fetchAllPages<{
+    id: string;
+    po_type: PoType;
+  }>(() =>
+    supabase
+      .from("purchase_orders")
+      .select("id,po_type")
+      .in("status", INCOMING_PO_STATUSES)
+      .eq("delivery_location_id", mainOffice.id)
+      .order("id", { ascending: true }),
+  );
 
   if (ordersError) {
     return {
@@ -165,10 +183,10 @@ export async function getReorderQueue(
     };
   }
 
-  const productOrderIds = (openOrders ?? [])
+  const productOrderIds = openOrders
     .filter((order) => order.po_type === "finished_goods")
     .map((order) => order.id);
-  const packagingOrderIds = (openOrders ?? [])
+  const packagingOrderIds = openOrders
     .filter((order) => order.po_type === "packaging")
     .map((order) => order.id);
 
@@ -182,11 +200,14 @@ export async function getReorderQueue(
       };
     }
 
-    return supabase
-      .from("purchase_order_items")
-      .select("item_id,ordered_qty,received_qty")
-      .eq("item_type", type)
-      .in("purchase_order_id", orderIds);
+    return fetchAllPages<{ item_id: string; ordered_qty: number; received_qty: number }>(() =>
+      supabase
+        .from("purchase_order_items")
+        .select("item_id,ordered_qty,received_qty")
+        .eq("item_type", type)
+        .in("purchase_order_id", orderIds)
+        .order("id", { ascending: true }),
+    );
   };
 
   const [{ data: productIncoming, error: productIncomingError }, { data: packagingIncoming, error: packagingIncomingError }] =

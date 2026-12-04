@@ -57,14 +57,19 @@ language plpgsql
 volatile
 set search_path = public, pg_temp
 as $$
+declare
+  v_seq_text text;
 begin
+  v_seq_text := nextval('public.po_number_seq')::text;
+
+  -- Pad to at least four digits but NEVER truncate: 10000 stays '10000'.
   return 'PO-' || to_char(current_date, 'YYYY') || '-'
-    || lpad(nextval('public.po_number_seq')::text, 4, '0');
+    || lpad(v_seq_text, greatest(4, length(v_seq_text)), '0');
 end;
 $$;
 
 comment on function public.generate_po_number() is
-  'Produces PO-YYYY-NNNN from public.po_number_seq. Never uses max() + 1, so concurrent inserts cannot collide.';
+  'Produces PO-YYYY-NNNN from public.po_number_seq (padded to at least 4 digits, never truncated). Never uses max() + 1, so concurrent inserts cannot collide.';
 
 revoke all on function public.generate_po_number() from public;
 revoke all on function public.generate_po_number() from anon;
@@ -335,8 +340,28 @@ begin
          or new.delivery_location_id is distinct from old.delivery_location_id
          or new.order_date is distinct from old.order_date
          or new.expected_delivery_date is distinct from old.expected_delivery_date
+         or new.notes is distinct from old.notes
       then
         raise exception 'A purchase order can only be edited while it is a draft'
+          using errcode = '22023';
+      end if;
+    end if;
+
+    -- 7.3b Totals are system-owned: only recalculate_purchase_order_totals()
+    -- (a nested trigger on purchase_order_items) may write them, and only while
+    -- the PO is still a draft. Direct PostgREST/SQL updates are rejected.
+    if new.subtotal_amount is distinct from old.subtotal_amount
+       or new.tax_amount is distinct from old.tax_amount
+       or new.round_off_amount is distinct from old.round_off_amount
+       or new.total_amount is distinct from old.total_amount
+    then
+      if old.status <> 'draft' then
+        raise exception 'Purchase order totals can only change while the order is a draft'
+          using errcode = '22023';
+      end if;
+
+      if pg_trigger_depth() < 2 then
+        raise exception 'Purchase order totals are calculated by the system and cannot be set directly'
           using errcode = '22023';
       end if;
     end if;
@@ -431,9 +456,20 @@ begin
     end if;
   end if;
 
-  -- 7.6 New purchase orders always start as drafts.
-  if tg_op = 'INSERT' and new.status <> 'draft' then
-    raise exception 'Purchase orders must be created as drafts' using errcode = '22023';
+  -- 7.6 New purchase orders always start as drafts and never carry totals.
+  if tg_op = 'INSERT' then
+    if new.status <> 'draft' then
+      raise exception 'Purchase orders must be created as drafts' using errcode = '22023';
+    end if;
+
+    if new.subtotal_amount <> 0
+       or new.tax_amount <> 0
+       or new.round_off_amount <> 0
+       or new.total_amount <> 0
+    then
+      raise exception 'Purchase order totals are calculated by the system and cannot be supplied'
+        using errcode = '22023';
+    end if;
   end if;
 
   return new;
@@ -461,8 +497,14 @@ declare
   v_po            public.purchase_orders;
   v_po_id         uuid;
   v_expected_type public.item_type;
-  v_exists        boolean;
 begin
+  -- A line can never jump between purchase orders (e.g. out of an approved PO
+  -- into a draft one, which would silently strip a released order).
+  if tg_op = 'UPDATE' and new.purchase_order_id is distinct from old.purchase_order_id then
+    raise exception 'purchase_order_id cannot be changed on a purchase order line item'
+      using errcode = '22023';
+  end if;
+
   if tg_op = 'DELETE' then
     v_po_id := old.purchase_order_id;
   else
@@ -532,25 +574,23 @@ begin
       using errcode = '22023';
   end if;
 
+  -- Lock the referenced catalog row so a concurrent DELETE cannot race past the
+  -- BEFORE DELETE guard that scans purchase_order_items.
   if new.item_type = 'product' then
-    select exists (
-      select 1
-      from public.products
-      where id = new.item_id
-        and is_active = true
-    )
-    into v_exists;
+    perform 1
+    from public.products
+    where id = new.item_id
+      and is_active = true
+    for key share;
   else
-    select exists (
-      select 1
-      from public.packaging_materials
-      where id = new.item_id
-        and is_active = true
-    )
-    into v_exists;
+    perform 1
+    from public.packaging_materials
+    where id = new.item_id
+      and is_active = true
+    for key share;
   end if;
 
-  if not v_exists then
+  if not found then
     raise exception 'Item % of type % does not exist or is inactive', new.item_id, new.item_type
       using errcode = '23503';
   end if;
@@ -619,7 +659,7 @@ comment on function public.recalculate_purchase_order_totals() is
 
 drop trigger if exists purchase_order_items_recalculate_totals on public.purchase_order_items;
 create trigger purchase_order_items_recalculate_totals
-  after insert or update or delete on public.purchase_order_items
+  after insert or delete or update of ordered_qty, unit_price, gst_pct on public.purchase_order_items
   for each row
   execute function public.recalculate_purchase_order_totals();
 
@@ -650,5 +690,59 @@ create trigger purchase_orders_validate_delete
   before delete on public.purchase_orders
   for each row
   execute function public.validate_purchase_order_delete();
+
+-- ----------------------------------------------------------------------------
+-- 11. Catalog delete guards (PO references)
+-- ----------------------------------------------------------------------------
+-- `0003`/`0005` already block deleting items with stock history. A PO line is a
+-- separate kind of reference: an unordered/unstocked master row must still not
+-- vanish while a purchase order points at it.
+create or replace function public.prevent_delete_item_referenced_by_po()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if tg_table_name = 'products' then
+    if exists (
+      select 1
+      from public.purchase_order_items
+      where item_type = 'product'
+        and item_id = old.id
+    ) then
+      raise exception 'Cannot delete product because it is referenced by a purchase order. Deactivate it instead.'
+        using errcode = 'P0001';
+    end if;
+  elsif tg_table_name = 'packaging_materials' then
+    if exists (
+      select 1
+      from public.purchase_order_items
+      where item_type = 'packaging'
+        and item_id = old.id
+    ) then
+      raise exception 'Cannot delete packaging material because it is referenced by a purchase order. Deactivate it instead.'
+        using errcode = 'P0001';
+    end if;
+  end if;
+
+  return old;
+end;
+$$;
+
+comment on function public.prevent_delete_item_referenced_by_po() is
+  'Blocks deleting a product or packaging material that is still referenced by a purchase_order_items row.';
+
+drop trigger if exists products_prevent_delete_referenced_by_po on public.products;
+create trigger products_prevent_delete_referenced_by_po
+  before delete on public.products
+  for each row
+  execute function public.prevent_delete_item_referenced_by_po();
+
+drop trigger if exists packaging_materials_prevent_delete_referenced_by_po on public.packaging_materials;
+create trigger packaging_materials_prevent_delete_referenced_by_po
+  before delete on public.packaging_materials
+  for each row
+  execute function public.prevent_delete_item_referenced_by_po();
 
 commit;

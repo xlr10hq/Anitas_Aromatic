@@ -4,6 +4,7 @@ import type { PostgrestError } from "@supabase/supabase-js";
 
 import { createClient } from "@/lib/supabase/server";
 import { toSafeActionError } from "@/modules/shared/errors";
+import { fetchAllPages } from "@/modules/shared/pagination";
 import {
   poTypeSchema,
   uuidSchema,
@@ -169,13 +170,14 @@ async function loadItems(
     return { data: [], error: null };
   }
 
-  const { data, error } = await supabase
-    .from("purchase_order_items")
-    .select("*")
-    .in("purchase_order_id", orderIds)
-    .order("created_at", { ascending: true });
-
-  return { data: data ?? [], error };
+  return fetchAllPages<PurchaseOrderItemRow>(() =>
+    supabase
+      .from("purchase_order_items")
+      .select("*")
+      .in("purchase_order_id", orderIds)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true }),
+  );
 }
 
 function toLineItem(
@@ -964,6 +966,8 @@ export async function checkFactoryPackagingSufficiency(
     };
   }
 
+  const factoryLocationId = supplier.linked_location_id;
+
   // Expand each product through its packaging BOM; a packaging PO already
   // names the materials directly.
   const requiredByMaterial = new Map<string, number>();
@@ -1018,7 +1022,7 @@ export async function checkFactoryPackagingSufficiency(
       data: {
         supplier_id: supplier.id,
         supplier_name: supplier.name,
-        factory_location_id: supplier.linked_location_id,
+        factory_location_id: factoryLocationId,
         factory_location_name: null,
         lines: [],
         has_shortage: false,
@@ -1027,7 +1031,7 @@ export async function checkFactoryPackagingSufficiency(
     };
   }
 
-  const [{ data: materials, error: materialsError }, { data: mainOffice }] = await Promise.all([
+  const [materialsResult, mainOfficeResult] = await Promise.all([
     supabase
       .from("packaging_materials")
       .select("id,packaging_code,name,unit_of_measure")
@@ -1041,50 +1045,97 @@ export async function checkFactoryPackagingSufficiency(
       .maybeSingle(),
   ]);
 
-  if (materialsError) {
+  if (materialsResult.error) {
     return {
       data: null,
-      error: toSafeActionError(materialsError, "Could not load the packaging materials."),
+      error: toSafeActionError(materialsResult.error, "Could not load the packaging materials."),
     };
   }
 
-  const [{ data: factoryBalances }, { data: mainBalances }, { data: factoryLocation }] =
-    await Promise.all([
+  if (mainOfficeResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(mainOfficeResult.error, "Could not load the Main Office location."),
+    };
+  }
+
+  const materials = materialsResult.data;
+  const mainOffice = mainOfficeResult.data;
+
+  type BalanceRow = { item_id: string; on_hand: number; reserved: number };
+
+  const [factoryBalancesResult, mainBalancesResult, factoryLocationResult] = await Promise.all([
+    fetchAllPages<BalanceRow>(() =>
       supabase
         .from("stock_balances")
         .select("item_id,on_hand,reserved")
         .eq("item_type", "packaging")
-        .eq("location_id", supplier.linked_location_id)
-        .in("item_id", materialIds),
-      mainOffice
-        ? supabase
+        .eq("location_id", factoryLocationId)
+        .in("item_id", materialIds)
+        .order("id", { ascending: true }),
+    ),
+    mainOffice
+      ? fetchAllPages<BalanceRow>(() =>
+          supabase
             .from("stock_balances")
             .select("item_id,on_hand,reserved")
             .eq("item_type", "packaging")
             .eq("location_id", mainOffice.id)
             .in("item_id", materialIds)
-        : Promise.resolve({ data: [] as Array<{ item_id: string; on_hand: number; reserved: number }> }),
-      supabase
-        .from("storage_locations")
-        .select("id,name")
-        .eq("id", supplier.linked_location_id)
-        .maybeSingle(),
-    ]);
+            .order("id", { ascending: true }),
+        )
+      : Promise.resolve({ data: [] as BalanceRow[], error: null }),
+    supabase
+      .from("storage_locations")
+      .select("id,name")
+      .eq("id", factoryLocationId)
+      .maybeSingle(),
+  ]);
 
-  const availableByItem = (
-    rows: Array<{ item_id: string; on_hand: number; reserved: number }> | null,
-  ): Map<string, number> => {
+  if (factoryBalancesResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(
+        factoryBalancesResult.error,
+        "Could not load factory packaging balances.",
+      ),
+    };
+  }
+
+  if (mainBalancesResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(
+        mainBalancesResult.error,
+        "Could not load Main Office packaging balances.",
+      ),
+    };
+  }
+
+  if (factoryLocationResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(
+        factoryLocationResult.error,
+        "Could not load the factory location.",
+      ),
+    };
+  }
+
+  const factoryLocation = factoryLocationResult.data;
+
+  const availableByItem = (rows: BalanceRow[]): Map<string, number> => {
     const totals = new Map<string, number>();
 
-    for (const row of rows ?? []) {
+    for (const row of rows) {
       addTo(totals, row.item_id, row.on_hand - row.reserved);
     }
 
     return totals;
   };
 
-  const factoryAvailable = availableByItem(factoryBalances);
-  const mainAvailable = availableByItem(mainBalances);
+  const factoryAvailable = availableByItem(factoryBalancesResult.data);
+  const mainAvailable = availableByItem(mainBalancesResult.data);
   const materialById = new Map((materials ?? []).map((material) => [material.id, material] as const));
 
   const lines: FactoryPackagingSufficiencyLine[] = materialIds.map((materialId) => {
@@ -1111,7 +1162,7 @@ export async function checkFactoryPackagingSufficiency(
     data: {
       supplier_id: supplier.id,
       supplier_name: supplier.name,
-      factory_location_id: supplier.linked_location_id,
+      factory_location_id: factoryLocationId,
       factory_location_name: factoryLocation?.name ?? null,
       lines,
       has_shortage: lines.some((line) => line.shortage_qty > 0),

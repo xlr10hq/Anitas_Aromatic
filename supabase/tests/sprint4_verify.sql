@@ -886,6 +886,269 @@ begin
 end
 $$;
 
+-- ----------------------------------------------------------------------------
+-- Phase 6 — admin regressions: PO line ownership, system-owned totals, catalog
+-- delete guards
+-- ----------------------------------------------------------------------------
 reset role;
+
+select set_config(
+  'request.jwt.claims',
+  jsonb_build_object(
+    'sub', '00000000-0000-4000-8000-0000000000f1',
+    'role', 'authenticated',
+    'aud', 'authenticated'
+  )::text,
+  true
+);
+
+select set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-0000000000f1', true);
+
+set local role authenticated;
+
+do $$
+declare
+  v_main_office   uuid;
+  v_mfg_supplier  uuid;
+  v_pack_supplier uuid;
+  v_material      uuid;
+  v_material_2    uuid;
+  v_approved_po   uuid;
+  v_target_po     uuid;
+  v_draft_po      uuid;
+  v_product       uuid;
+  v_pack_material uuid;
+  v_product_po    uuid;
+  v_packaging_po  uuid;
+  v_totals        record;
+begin
+  if public.get_my_role() is distinct from 'admin' then
+    raise exception 'TEST SETUP FAILED: expected an admin session';
+  end if;
+
+  select id into v_main_office
+  from public.storage_locations
+  where location_type = 'main_office' and name = 'Main Office'
+  limit 1;
+
+  select id into v_mfg_supplier from public.suppliers where name = 'S4 Manufacturer';
+  select id into v_pack_supplier from public.suppliers where name = 'S4 Packaging Supplier';
+  select id into v_material from public.packaging_materials where packaging_code = 'S4-PKG-1';
+  select id into v_material_2 from public.packaging_materials where packaging_code = 'S4-PKG-2';
+
+  if v_main_office is null
+     or v_mfg_supplier is null
+     or v_pack_supplier is null
+     or v_material is null
+     or v_material_2 is null
+  then
+    raise exception 'TEST SETUP FAILED: Sprint 4 fixtures are missing';
+  end if;
+
+  -- (a) A PO line can never jump to another purchase order ------------------
+  select purchase_order_id into v_approved_po
+  from public.create_purchase_order_with_items(
+    p_po_type                => 'packaging',
+    p_supplier_id            => v_pack_supplier,
+    p_delivery_location_id   => v_main_office,
+    p_order_date             => current_date,
+    p_expected_delivery_date => null,
+    p_notes                  => null,
+    p_items                  => jsonb_build_array(
+      jsonb_build_object('item_id', v_material, 'ordered_qty', 1, 'unit_price', 5)
+    )
+  );
+
+  if v_approved_po is null then
+    raise exception 'TEST SETUP FAILED: could not create the approved PO';
+  end if;
+
+  perform public.approve_purchase_order(v_approved_po);
+
+  select purchase_order_id into v_target_po
+  from public.create_purchase_order_with_items(
+    p_po_type                => 'packaging',
+    p_supplier_id            => v_pack_supplier,
+    p_delivery_location_id   => v_main_office,
+    p_order_date             => current_date,
+    p_expected_delivery_date => null,
+    p_notes                  => null,
+    p_items                  => jsonb_build_array(
+      jsonb_build_object('item_id', v_material_2, 'ordered_qty', 1, 'unit_price', 5)
+    )
+  );
+
+  if v_target_po is null then
+    raise exception 'TEST SETUP FAILED: could not create the target PO';
+  end if;
+
+  begin
+    update public.purchase_order_items
+    set purchase_order_id = v_target_po
+    where purchase_order_id = v_approved_po;
+
+    raise exception 'TEST FAILED: a PO line was moved to another purchase order'
+      using errcode = '90160';
+  exception
+    when sqlstate '22023' then
+      if sqlerrm not like '%purchase_order_id%' then
+        raise exception 'TEST FAILED: unexpected purchase_order_id guard error: %', sqlerrm;
+      end if;
+
+      raise notice 'PASS 33: purchase_order_id is immutable on PO lines';
+  end;
+
+  -- (b) Totals are system-owned; notes freeze once released -----------------
+  select purchase_order_id into v_draft_po
+  from public.create_purchase_order_with_items(
+    p_po_type                => 'packaging',
+    p_supplier_id            => v_pack_supplier,
+    p_delivery_location_id   => v_main_office,
+    p_order_date             => current_date,
+    p_expected_delivery_date => null,
+    p_notes                  => 'Draft for totals checks',
+    p_items                  => jsonb_build_array(
+      jsonb_build_object('item_id', v_material, 'ordered_qty', 2, 'unit_price', 10)
+    )
+  );
+
+  if v_draft_po is null then
+    raise exception 'TEST SETUP FAILED: could not create the draft PO';
+  end if;
+
+  begin
+    update public.purchase_orders set total_amount = 12345 where id = v_draft_po;
+    raise exception 'TEST FAILED: draft PO total_amount was written directly'
+      using errcode = '90161';
+  exception
+    when sqlstate '22023' then
+      raise notice 'PASS 34: draft PO totals cannot be written directly';
+  end;
+
+  begin
+    update public.purchase_orders set subtotal_amount = 1 where id = v_approved_po;
+    raise exception 'TEST FAILED: approved PO subtotal_amount was changed'
+      using errcode = '90162';
+  exception
+    when sqlstate '22023' then
+      raise notice 'PASS 35: approved PO totals are frozen';
+  end;
+
+  begin
+    update public.purchase_orders set notes = 'forged note' where id = v_approved_po;
+    raise exception 'TEST FAILED: approved PO notes were changed' using errcode = '90163';
+  exception
+    when sqlstate '22023' then
+      raise notice 'PASS 36: approved PO notes are frozen';
+  end;
+
+  select * into v_totals
+  from public.replace_purchase_order_items(
+    p_po_id => v_draft_po,
+    p_items => jsonb_build_array(
+      jsonb_build_object('item_id', v_material, 'ordered_qty', 4, 'unit_price', 10.25, 'gst_pct', 18)
+    )
+  );
+
+  -- 41.00 subtotal, 7.38 tax, gross 48.38 -> total 48.00, round-off -0.38
+  if v_totals.subtotal_amount <> 41.00
+     or v_totals.tax_amount <> 7.38
+     or v_totals.total_amount <> 48.00
+     or v_totals.round_off_amount <> -0.38
+  then
+    raise exception 'TEST FAILED: replaced draft totals wrong (% / % / % / %)',
+      v_totals.subtotal_amount, v_totals.tax_amount,
+      v_totals.round_off_amount, v_totals.total_amount;
+  end if;
+
+  raise notice 'PASS 37: replace_purchase_order_items still recalculates draft totals';
+
+  -- (c) PO-referenced catalog items cannot be deleted -----------------------
+  insert into public.products (sku_code, name, product_type, default_mrp)
+  values ('S4-PO-DEL-PRODUCT', 'S4 PO Delete Guard Product', 'single_product', 10)
+  returning id into v_product;
+
+  insert into public.packaging_materials (packaging_code, name, category, reorder_point)
+  values ('S4-PO-DEL-PKG', 'S4 PO Delete Guard Material', 'box', 0)
+  returning id into v_pack_material;
+
+  select purchase_order_id into v_product_po
+  from public.create_purchase_order_with_items(
+    p_po_type                => 'finished_goods',
+    p_supplier_id            => v_mfg_supplier,
+    p_delivery_location_id   => v_main_office,
+    p_order_date             => current_date,
+    p_expected_delivery_date => null,
+    p_notes                  => null,
+    p_items                  => jsonb_build_array(
+      jsonb_build_object('item_id', v_product, 'ordered_qty', 1, 'unit_price', 1)
+    )
+  );
+
+  select purchase_order_id into v_packaging_po
+  from public.create_purchase_order_with_items(
+    p_po_type                => 'packaging',
+    p_supplier_id            => v_pack_supplier,
+    p_delivery_location_id   => v_main_office,
+    p_order_date             => current_date,
+    p_expected_delivery_date => null,
+    p_notes                  => null,
+    p_items                  => jsonb_build_array(
+      jsonb_build_object('item_id', v_pack_material, 'ordered_qty', 1, 'unit_price', 1)
+    )
+  );
+
+  if v_product_po is null or v_packaging_po is null then
+    raise exception 'TEST SETUP FAILED: could not create the delete-guard POs';
+  end if;
+
+  begin
+    delete from public.products where id = v_product;
+    raise exception 'TEST FAILED: PO-referenced product was deleted' using errcode = '90164';
+  exception
+    when sqlstate 'P0001' then
+      if sqlerrm not like '%purchase order%' then
+        raise exception 'TEST FAILED: unexpected product delete guard: %', sqlerrm;
+      end if;
+
+      raise notice 'PASS 38: PO-referenced products cannot be deleted';
+  end;
+
+  begin
+    delete from public.packaging_materials where id = v_pack_material;
+    raise exception 'TEST FAILED: PO-referenced packaging material was deleted'
+      using errcode = '90165';
+  exception
+    when sqlstate 'P0001' then
+      if sqlerrm not like '%purchase order%' then
+        raise exception 'TEST FAILED: unexpected packaging delete guard: %', sqlerrm;
+      end if;
+
+      raise notice 'PASS 39: PO-referenced packaging materials cannot be deleted';
+  end;
+end
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Phase 7 — PO numbering past 9999 (sequence rewound inside the transaction)
+-- ----------------------------------------------------------------------------
+reset role;
+
+do $$
+declare
+  v_expected text := 'PO-' || to_char(current_date, 'YYYY') || '-10000';
+  v_actual   text;
+begin
+  perform setval('public.po_number_seq', 10000, false);
+  v_actual := public.generate_po_number();
+
+  if v_actual is distinct from v_expected then
+    raise exception 'TEST FAILED: generate_po_number truncated the sequence (% vs %)',
+      v_actual, v_expected;
+  end if;
+
+  raise notice 'PASS 40: generate_po_number keeps 5-digit sequence values intact';
+end
+$$;
 
 rollback;

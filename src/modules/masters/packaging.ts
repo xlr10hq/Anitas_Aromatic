@@ -1,7 +1,10 @@
 "use server";
 
+import type { PostgrestError } from "@supabase/supabase-js";
+
 import { createClient } from "@/lib/supabase/server";
 import { toSafeActionError } from "@/modules/shared/errors";
+import { fetchAllPages } from "@/modules/shared/pagination";
 import { uuidSchema } from "@/types/database";
 
 import { requireAdmin, type MastersClient } from "./auth";
@@ -63,26 +66,31 @@ function toPackagingMaterialListItem(
  * Sums `stock_balances.on_hand` for packaging across every location.
  *
  * `stock_balances` is readable by admin, editor and viewer, so this works for
- * every role. Materials without a balance row simply report `0`.
+ * every role. Materials without a balance row simply report `0`. The query is
+ * paged past the PostgREST 1,000-row cap, and any failure is returned instead
+ * of silently reporting zero stock.
  */
 async function sumPackagingOnHand(
   supabase: MastersClient,
   materialIds: string[],
-): Promise<Map<string, number>> {
+): Promise<{ data: Map<string, number>; error: PostgrestError | null }> {
   const totals = new Map<string, number>();
 
   if (materialIds.length === 0) {
-    return totals;
+    return { data: totals, error: null };
   }
 
-  const { data, error } = await supabase
-    .from("stock_balances")
-    .select("item_id,on_hand")
-    .eq("item_type", "packaging")
-    .in("item_id", materialIds);
+  const { data, error } = await fetchAllPages<{ item_id: string; on_hand: number }>(() =>
+    supabase
+      .from("stock_balances")
+      .select("item_id,on_hand")
+      .eq("item_type", "packaging")
+      .in("item_id", materialIds)
+      .order("id", { ascending: true }),
+  );
 
-  if (error || !data) {
-    return totals;
+  if (error) {
+    return { data: totals, error };
   }
 
   for (const row of data) {
@@ -90,7 +98,7 @@ async function sumPackagingOnHand(
     totals.set(row.item_id, current + (row.on_hand ?? 0));
   }
 
-  return totals;
+  return { data: totals, error: null };
 }
 
 /** Commas/parentheses would break PostgREST's `or=()` filter syntax. */
@@ -116,9 +124,19 @@ async function fetchPackagingMaterialById(
     return { data: null, error: "Packaging material not found." };
   }
 
-  const onHand = (await sumPackagingOnHand(supabase, [data.id])).get(data.id) ?? 0;
+  const onHandResult = await sumPackagingOnHand(supabase, [data.id]);
 
-  return { data: toPackagingMaterialListItem(data, onHand), error: null };
+  if (onHandResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(onHandResult.error, "Could not load packaging stock balances."),
+    };
+  }
+
+  return {
+    data: toPackagingMaterialListItem(data, onHandResult.data.get(data.id) ?? 0),
+    error: null,
+  };
 }
 
 export async function listPackagingMaterials(
@@ -164,14 +182,21 @@ export async function listPackagingMaterials(
   }
 
   const materials = data ?? [];
-  const onHandByMaterial = await sumPackagingOnHand(
+  const onHandResult = await sumPackagingOnHand(
     supabase,
     materials.map((row) => row.id),
   );
 
+  if (onHandResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(onHandResult.error, "Could not load packaging stock balances."),
+    };
+  }
+
   return {
     data: materials.map((row) =>
-      toPackagingMaterialListItem(row, onHandByMaterial.get(row.id) ?? 0),
+      toPackagingMaterialListItem(row, onHandResult.data.get(row.id) ?? 0),
     ),
     error: null,
   };
