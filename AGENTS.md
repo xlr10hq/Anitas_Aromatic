@@ -57,6 +57,17 @@ The old full-stack "3-Step Feature Loop" is replaced by two parallel tracks with
 
 Used only for explicit repo-wide config (`AGENTS.md`, `DESIGN.md`, `.github/**`, root config).
 
+### Sprint Branch Workflow
+
+* **Branch before the first commit.** At the start of every sprint, create the sprint branch and switch to it *before* editing files or committing locally:
+  * Backend work: `backend/sprint-<n>` — e.g. `backend/sprint-1`
+  * Frontend work: `frontend/sprint-<n>` — e.g. `frontend/sprint-1`
+  * A sprint that touches both tracks uses two branches and two pull requests (migrations ship with the backend PR).
+* **Never commit or push directly to `main`.** `main` only receives merged pull requests.
+* `main` is the only long-lived branch. Sprint branches are short-lived: cut from an up-to-date `main`, rebase/merge `main` before opening the PR, squash-merge, then delete the branch.
+* At the start of sprint work run `git branch --show-current`. If it reports `main`, stop and create the sprint branch before editing files or committing.
+* Meta/infrastructure changes (AGENTS.md, tooling, CI) use `chore/<topic>` and still merge via a pull request.
+
 ### Feature Module Isolation
 
 Organize server logic by domain under `src/modules/`:
