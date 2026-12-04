@@ -188,7 +188,20 @@ export function ProductDrawer({
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
 
+  // Snapshot of what the admin actually saw when the drawer loaded. It never
+  // moves during a save, so "did this admin edit the BOM/kit?" stays answerable
+  // even after a core update returns newer server data.
+  const openedDetailRef = useRef<ProductDetail | null>(null);
+  // Set once this drawer session has written a section. Needed so a retry after
+  // a partial failure still rewrites a section the admin reverted (e.g. the
+  // combo→single pre-clear wiped the kit, then the admin restored it).
+  const bomMutatedRef = useRef(false);
+  const kitMutatedRef = useRef(false);
+
   const hydrate = useCallback((loaded: ProductDetail) => {
+    openedDetailRef.current = loaded;
+    bomMutatedRef.current = false;
+    kitMutatedRef.current = false;
     setDetail(loaded);
     setSku(loaded.sku_code);
     setName(loaded.name);
@@ -561,6 +574,14 @@ export function ProductDrawer({
       setDetail(next);
     }
 
+    // Compare the form against what the admin actually opened, not the rolling
+    // baseline. `applyBaseline(core.data)` adopts newer server rows this admin
+    // never edited; diffing against those would overwrite a concurrent admin's
+    // BOM/kit changes.
+    const opened = openedDetailRef.current ?? detail;
+    const bomDirty = !sameBom(opened.packaging_links, bom);
+    const kitDirty = !sameKit(opened.kit_components, kit);
+
     // Clear children while the row is still a combo kit: the database trigger
     // rejects kit rows whose parent is no longer a combo kit.
     if (base.product_type !== "combo_kit" && baseline.kit_components.length > 0) {
@@ -570,6 +591,7 @@ export function ProductDrawer({
         return cleared;
       }
 
+      kitMutatedRef.current = true;
       applyBaseline(cleared.data);
     }
 
@@ -581,23 +603,32 @@ export function ProductDrawer({
 
     applyBaseline(core.data);
 
-    if (!sameBom(baseline.packaging_links, bom)) {
+    if (
+      (bomDirty || bomMutatedRef.current) &&
+      !sameBom(baseline.packaging_links, bom)
+    ) {
       const links = await replaceProductPackagingLinks(productId, bom);
 
       if (links.error || !links.data) {
         return links;
       }
 
+      bomMutatedRef.current = true;
       applyBaseline(links.data);
     }
 
-    if (base.product_type === "combo_kit" && !sameKit(baseline.kit_components, kit)) {
+    if (
+      base.product_type === "combo_kit" &&
+      (kitDirty || kitMutatedRef.current) &&
+      !sameKit(baseline.kit_components, kit)
+    ) {
       const children = await replaceKitComponents(productId, kit);
 
       if (children.error || !children.data) {
         return children;
       }
 
+      kitMutatedRef.current = true;
       applyBaseline(children.data);
     }
 
