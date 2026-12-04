@@ -722,6 +722,7 @@ declare
   v_main     uuid;
   v_mfg      uuid;
   v_p1       uuid;
+  v_kit      uuid;
   v_po       uuid;
   v_item     uuid;
   v_grn      record;
@@ -978,6 +979,88 @@ begin
   end if;
 
   raise notice 'PASS 13: failed batch-conflict receipts changed nothing';
+
+  -- 6f. Non-finite batch MRP ------------------------------------------------
+  begin
+    perform public.submit_grn(
+      p_purchase_order_id => v_po, p_received_date => current_date,
+      p_items => jsonb_build_array(
+        jsonb_build_object(
+          'purchase_order_item_id', v_item, 'received_qty', 1,
+          'batch_number', 'S5-NAN-BATCH',
+          'expiry_date', current_date + 100,
+          'batch_mrp', 'NaN'
+        )
+      )
+    );
+
+    raise exception 'TEST FAILED: NaN batch MRP was accepted' using errcode = '90527';
+  exception
+    when sqlstate '22023' then
+      raise notice 'PASS 14: NaN batch MRP rejected (22023)';
+  end;
+
+  begin
+    perform public.submit_grn(
+      p_purchase_order_id => v_po, p_received_date => current_date,
+      p_items => jsonb_build_array(
+        jsonb_build_object(
+          'purchase_order_item_id', v_item, 'received_qty', 1,
+          'batch_number', 'S5-INF-BATCH',
+          'expiry_date', current_date + 100,
+          'batch_mrp', 'Infinity'
+        )
+      )
+    );
+
+    raise exception 'TEST FAILED: Infinite batch MRP was accepted' using errcode = '90528';
+  exception
+    when sqlstate '22023' then
+      raise notice 'PASS 15: Infinity batch MRP rejected (22023)';
+  end;
+
+  select count(*) into v_rows
+  from public.batches
+  where batch_number in ('S5-NAN-BATCH', 'S5-INF-BATCH');
+
+  if v_rows <> 0 then
+    raise exception 'TEST FAILED: a non-finite MRP created % batches', v_rows;
+  end if;
+
+  -- 6g. Pack-on-order kits cannot be ordered on a purchase order -------------
+  insert into public.products (
+    sku_code, name, product_type, kit_packing_mode, default_mrp, default_manufacturer_id
+  )
+  values (
+    'S5-KIT-PO', 'S5 Pack On Order Kit', 'combo_kit', 'pack_on_order', 999, v_mfg
+  )
+  returning id into v_kit;
+
+  begin
+    perform public.create_purchase_order_with_items(
+      p_po_type => 'finished_goods',
+      p_supplier_id => v_mfg,
+      p_delivery_location_id => v_main,
+      p_order_date => current_date,
+      p_expected_delivery_date => null,
+      p_notes => 'S5-PACKONORDER',
+      p_items => jsonb_build_array(
+        jsonb_build_object('item_id', v_kit, 'ordered_qty', 1, 'unit_price', 100)
+      )
+    );
+
+    raise exception 'TEST FAILED: a pack-on-order kit was ordered on a PO'
+      using errcode = '90529';
+  exception
+    when sqlstate '22023' then
+      raise notice 'PASS 16: pack-on-order kit rejected on a PO line (22023)';
+  end;
+
+  select count(*) into v_rows from public.purchase_orders where notes = 'S5-PACKONORDER';
+
+  if v_rows <> 0 then
+    raise exception 'TEST FAILED: pack-on-order PO header survived the rollback';
+  end if;
 end
 $$;
 
@@ -1002,7 +1085,7 @@ begin
     raise exception 'TEST FAILED: direct GRN insert succeeded' using errcode = '90531';
   exception
     when sqlstate '42501' then
-      raise notice 'PASS 14: direct goods_receipt_notes insert denied (42501)';
+      raise notice 'PASS 17: direct goods_receipt_notes insert denied (42501)';
   end;
 
   begin
@@ -1011,7 +1094,7 @@ begin
     raise exception 'TEST FAILED: direct GRN update succeeded' using errcode = '90532';
   exception
     when sqlstate '42501' then
-      raise notice 'PASS 15: direct goods_receipt_notes update denied (42501)';
+      raise notice 'PASS 18: direct goods_receipt_notes update denied (42501)';
   end;
 
   begin
@@ -1020,7 +1103,7 @@ begin
     raise exception 'TEST FAILED: direct GRN line delete succeeded' using errcode = '90533';
   exception
     when sqlstate '42501' then
-      raise notice 'PASS 16: direct grn_items delete denied (42501)';
+      raise notice 'PASS 19: direct grn_items delete denied (42501)';
   end;
 
   begin
@@ -1029,21 +1112,22 @@ begin
     raise exception 'TEST FAILED: direct deduction delete succeeded' using errcode = '90534';
   exception
     when sqlstate '42501' then
-      raise notice 'PASS 17: direct grn_packaging_deductions delete denied (42501)';
+      raise notice 'PASS 20: direct grn_packaging_deductions delete denied (42501)';
   end;
 
-  -- 0011 tightened guard: received_qty is frozen on an approved PO.
-  select id into v_po from public.purchase_orders where notes = 'S5-APPROVED';
+  -- Gate 2 integrity: `received_qty` has no column-level UPDATE grant, so even
+  -- an admin cannot bypass submit_grn() on a receivable (sent) PO.
+  select id into v_po from public.purchase_orders where notes = 'S5-OVERRECEIVE';
   select id into v_item from public.purchase_order_items where purchase_order_id = v_po;
 
   begin
     update public.purchase_order_items set received_qty = 1 where id = v_item;
 
-    raise exception 'TEST FAILED: received_qty changed on an approved purchase order'
+    raise exception 'TEST FAILED: direct received_qty update on a sent PO succeeded'
       using errcode = '90535';
   exception
-    when sqlstate '22023' then
-      raise notice 'PASS 18: received_qty frozen on an approved PO (22023)';
+    when sqlstate '42501' then
+      raise notice 'PASS 21: direct received_qty update on a sent PO denied (42501)';
   end;
 end
 $$;
@@ -1074,7 +1158,7 @@ begin
       using errcode = '90541';
   exception
     when sqlstate '42501' then
-      raise notice 'PASS 19: grn_records_append_only blocks UPDATE (42501)';
+      raise notice 'PASS 22: grn_records_append_only blocks UPDATE (42501)';
   end;
 
   begin
@@ -1084,7 +1168,7 @@ begin
       using errcode = '90542';
   exception
     when sqlstate '42501' then
-      raise notice 'PASS 20: grn_records_append_only blocks DELETE (42501)';
+      raise notice 'PASS 23: grn_records_append_only blocks DELETE (42501)';
   end;
 
   alter table public.goods_receipt_notes enable row level security;
@@ -1136,7 +1220,7 @@ begin
     raise exception 'TEST FAILED: viewer sees % packaging deductions', v_rows;
   end if;
 
-  raise notice 'PASS 21: viewer cannot read any GRN table';
+  raise notice 'PASS 24: viewer cannot read any GRN table';
 
   begin
     perform public.submit_grn(
@@ -1148,7 +1232,7 @@ begin
     raise exception 'TEST FAILED: viewer submitted a GRN' using errcode = '90551';
   exception
     when sqlstate '42501' then
-      raise notice 'PASS 22: viewer cannot call submit_grn() (42501)';
+      raise notice 'PASS 25: viewer cannot call submit_grn() (42501)';
   end;
 end
 $$;
@@ -1196,7 +1280,7 @@ begin
     raise exception 'TEST FAILED: inactive user submitted a GRN' using errcode = '90561';
   exception
     when sqlstate '42501' then
-      raise notice 'PASS 23: inactive user cannot call submit_grn() (42501)';
+      raise notice 'PASS 26: inactive user cannot call submit_grn() (42501)';
   end;
 end
 $$;

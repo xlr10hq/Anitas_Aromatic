@@ -62,6 +62,26 @@ create policy grn_packaging_deductions_staff_read
 -- No viewer policy: viewers see 0 rows.
 
 -- ----------------------------------------------------------------------------
+-- 1b. Gate 2 integrity: received_qty is RPC-only
+-- ----------------------------------------------------------------------------
+-- purchase_order_items keeps its SELECT/INSERT/DELETE grants from 0010, but
+-- UPDATE is narrowed to the non-receipt columns. Only submit_grn() (SECURITY
+-- DEFINER) may write received_qty; validate_purchase_order_item() additionally
+-- requires the transaction context flag and a matching GRN ledger sum.
+revoke update on public.purchase_order_items from authenticated;
+
+grant update (
+  purchase_order_id,
+  item_type,
+  item_id,
+  ordered_qty,
+  unit_price,
+  gst_pct,
+  hsn_code,
+  updated_at
+) on public.purchase_order_items to authenticated;
+
+-- ----------------------------------------------------------------------------
 -- 2. submit_grn() — Manual Safety Gate #2
 -- ----------------------------------------------------------------------------
 create or replace function public.submit_grn(
@@ -104,6 +124,7 @@ declare
   v_mfg_date            date;
   v_expiry_date         date;
   v_batch_mrp           numeric(10, 2);
+  v_batch_mrp_text      text;
   v_batch_id            uuid;
   v_grn_id              uuid;
   v_grn_number          text;
@@ -385,8 +406,18 @@ begin
       end if;
 
       if coalesce(btrim(v_item ->> 'batch_mrp'), '') <> '' then
+        v_batch_mrp_text := btrim(v_item ->> 'batch_mrp');
+
+        -- Reject NaN / Infinity / -Infinity, negatives, scientific notation
+        -- and more than two decimals before touching numeric at all.
+        if v_batch_mrp_text !~ '^[0-9]+(\.[0-9]{1,2})?$' then
+          raise exception 'batch_mrp must be a non-negative finite amount with at most 2 decimals for line %',
+            v_po_item_id
+            using errcode = '22023';
+        end if;
+
         begin
-          v_batch_mrp := (v_item ->> 'batch_mrp')::numeric(10, 2);
+          v_batch_mrp := v_batch_mrp_text::numeric(10, 2);
         exception
           when others then
             raise exception 'batch_mrp must be a valid amount for line %', v_po_item_id
@@ -395,6 +426,15 @@ begin
       end if;
 
       v_batch_mrp := coalesce(v_batch_mrp, v_product.default_mrp::numeric(10, 2));
+
+      -- Belt and braces: numeric columns can legally hold NaN/Infinity, and a
+      -- product default_mrp is not guaranteed to be finite.
+      if v_batch_mrp = 'NaN'::numeric
+         or v_batch_mrp in ('Infinity'::numeric, '-Infinity'::numeric)
+      then
+        raise exception 'Batch MRP must be a finite amount for line %', v_po_item_id
+          using errcode = '22023';
+      end if;
 
       if v_batch_mrp is null then
         raise exception 'Batch MRP is required for product line %', v_po_item_id
@@ -617,11 +657,17 @@ begin
         p_user_id         => v_actor_id
       );
 
+      perform set_config('anita.grn_write_context', 'submit_grn', true);
+
       update public.purchase_order_items
       set received_qty = received_qty + v_line.received_qty
       where id = v_line.purchase_order_item_id;
     end if;
   end loop;
+
+  -- Clear the receipt context so nothing else in this transaction can move
+  -- received_qty through the trigger's write-context check.
+  perform set_config('anita.grn_write_context', '', true);
 
   -- 2.8 Factory packaging auto-deduction ------------------------------------
   if v_po.po_type = 'finished_goods' and v_factory_location_id is not null then

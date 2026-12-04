@@ -214,9 +214,12 @@ language plpgsql
 set search_path = public, pg_temp
 as $$
 declare
-  v_po            public.purchase_orders;
-  v_po_id         uuid;
-  v_expected_type public.item_type;
+  v_po                public.purchase_orders;
+  v_po_id             uuid;
+  v_expected_type     public.item_type;
+  v_product_active    boolean;
+  v_product_type      public.product_type;
+  v_product_kit_mode  public.kit_packing_mode;
 begin
   -- A line can never jump between purchase orders (e.g. out of an approved PO
   -- into a draft one, which would silently strip a released order).
@@ -278,6 +281,27 @@ begin
       -- Gate 2: receipts may only be booked against a released PO, may only
       -- move forward, and may never exceed the ordered quantity.
       if new.received_qty is distinct from old.received_qty then
+        -- Direct writes are revoked at the table level; this is the second
+        -- line of defence. Only submit_grn() marks the transaction context.
+        if current_setting('anita.grn_write_context', true) is distinct from 'submit_grn' then
+          raise exception 'received_qty can only be updated via submit_grn()'
+            using errcode = '42501';
+        end if;
+
+        -- Relational invariant: received_qty is derived from the append-only
+        -- GRN ledger, so it can never drift from the recorded receipts.
+        if new.received_qty <> coalesce(
+          (
+            select sum(gi.received_qty)
+            from public.grn_items as gi
+            where gi.purchase_order_item_id = new.id
+          ),
+          0
+        ) then
+          raise exception 'received_qty must match recorded GRN receipts'
+            using errcode = '22023';
+        end if;
+
         if v_po.status not in ('sent', 'partially_received') then
           raise exception 'Received quantity cannot change while purchase order % is %',
             v_po.po_number, v_po.status
@@ -319,22 +343,39 @@ begin
   -- Lock the referenced catalog row so a concurrent DELETE cannot race past the
   -- BEFORE DELETE guard that scans purchase_order_items.
   if new.item_type = 'product' then
-    perform 1
+    select is_active, product_type, kit_packing_mode
+    into v_product_active, v_product_type, v_product_kit_mode
     from public.products
     where id = new.item_id
-      and is_active = true
     for key share;
+
+    if not found then
+      raise exception 'Item % of type % does not exist', new.item_id, new.item_type
+        using errcode = '23503';
+    end if;
+
+    if not v_product_active then
+      raise exception 'Item % of type % does not exist or is inactive', new.item_id, new.item_type
+        using errcode = '23503';
+    end if;
+
+    -- Pack-on-order kits are assembled at dispatch time and have no factory
+    -- receipt, so ordering them as a purchase line would be unfulfillable.
+    if v_product_type = 'combo_kit' and v_product_kit_mode = 'pack_on_order' then
+      raise exception 'Pack-on-order combo kits cannot be ordered on a purchase order; order their component products instead'
+        using errcode = '22023';
+    end if;
   else
     perform 1
     from public.packaging_materials
     where id = new.item_id
       and is_active = true
     for key share;
-  end if;
 
-  if not found then
-    raise exception 'Item % of type % does not exist or is inactive', new.item_id, new.item_type
-      using errcode = '23503';
+    if not found then
+      raise exception 'Item % of type % does not exist or is inactive', new.item_id, new.item_type
+        using errcode = '23503';
+    end if;
   end if;
 
   return new;
@@ -342,7 +383,7 @@ end;
 $$;
 
 comment on function public.validate_purchase_order_item() is
-  'Locks the parent PO, blocks line edits after release and validates item type / active master data. Post-draft received_qty may only increase on sent/partially_received POs and never past ordered_qty.';
+  'Locks the parent PO, blocks line edits after release, rejects pack-on-order combo kits and validates item type / active master data. Post-draft received_qty may only be written by submit_grn() (matched to the GRN ledger) on sent/partially_received POs and never past ordered_qty.';
 
 drop trigger if exists purchase_order_items_validate on public.purchase_order_items;
 create trigger purchase_order_items_validate

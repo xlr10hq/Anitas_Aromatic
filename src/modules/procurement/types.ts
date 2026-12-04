@@ -376,3 +376,19 @@ export type GrnDetail = GrnListItem & {
   items: GrnDetailLine[];
   packaging_deductions: GrnPackagingDeductionDetail[];
 };
+
+/**
+ * Result of a Gate 2 submission.
+ *
+ * The GRN is committed as soon as the RPC returns, so the identity fields are
+ * always present on success. A failed follow-up detail read is reported through
+ * `detail_error` instead of turning the whole submission into an error (which
+ * could make the UI double-book the receipt).
+ */
+export type SubmitGrnResult = {
+  grn_id: string;
+  grn_number: string;
+  po_status: PoStatus;
+  detail: GrnDetail | null;
+  detail_error: string | null;
+};

@@ -2,7 +2,7 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { toSafeActionError } from "@/modules/shared/errors";
-import { fetchAllPages } from "@/modules/shared/pagination";
+import { chunkArray, fetchAllPages } from "@/modules/shared/pagination";
 import type { ItemType, PoStatus, PoType } from "@/types/database";
 
 import { requireProcurementRole } from "./auth";
@@ -200,14 +200,32 @@ export async function getReorderQueue(
       };
     }
 
-    return fetchAllPages<{ item_id: string; ordered_qty: number; received_qty: number }>(() =>
-      supabase
-        .from("purchase_order_items")
-        .select("item_id,ordered_qty,received_qty")
-        .eq("item_type", type)
-        .in("purchase_order_id", orderIds)
-        .order("id", { ascending: true }),
-    );
+    const rows: Array<{ item_id: string; ordered_qty: number; received_qty: number }> = [];
+
+    // Chunk the `.in()` filter so a long open-PO list cannot exceed Supabase's
+    // 16 KB request-URL limit.
+    for (const chunk of chunkArray(orderIds)) {
+      const result = await fetchAllPages<{
+        item_id: string;
+        ordered_qty: number;
+        received_qty: number;
+      }>(() =>
+        supabase
+          .from("purchase_order_items")
+          .select("item_id,ordered_qty,received_qty")
+          .eq("item_type", type)
+          .in("purchase_order_id", chunk)
+          .order("id", { ascending: true }),
+      );
+
+      if (result.error) {
+        return { data: rows, error: result.error };
+      }
+
+      rows.push(...result.data);
+    }
+
+    return { data: rows, error: null };
   };
 
   const [{ data: productIncoming, error: productIncomingError }, { data: packagingIncoming, error: packagingIncomingError }] =
@@ -261,13 +279,15 @@ export async function getReorderQueue(
   const supplierNames = new Map<string, string>();
 
   if (supplierIds.length > 0) {
-    const { data: suppliers } = await supabase
-      .from("suppliers")
-      .select("id,name")
-      .in("id", supplierIds);
+    for (const chunk of chunkArray(supplierIds)) {
+      const { data: suppliers } = await supabase
+        .from("suppliers")
+        .select("id,name")
+        .in("id", chunk);
 
-    for (const supplier of suppliers ?? []) {
-      supplierNames.set(supplier.id, supplier.name);
+      for (const supplier of suppliers ?? []) {
+        supplierNames.set(supplier.id, supplier.name);
+      }
     }
   }
 
@@ -362,10 +382,23 @@ export async function getReorderQueue(
     });
   }
 
+  queue.sort((a, b) => {
+    if (a.headroom !== b.headroom) {
+      return a.headroom - b.headroom;
+    }
+
+    return a.item.name.localeCompare(b.item.name);
+  });
+
+  // `last_purchase_rate` is display metadata only (never used for filtering or
+  // ordering), so apply the search/sort/limit window first and resolve prices
+  // for just the rows that are returned.
+  const selected = queue.slice(0, limit ?? 100);
+
   // -------------------------------------------------------------------------
   // Last purchase rate: newest non-cancelled PO line per (item_type, item_id)
   // -------------------------------------------------------------------------
-  const queuedItemIds = Array.from(new Set(queue.map((entry) => entry.item.item_id)));
+  const queuedItemIds = Array.from(new Set(selected.map((entry) => entry.item.item_id)));
 
   if (queuedItemIds.length > 0) {
     const pricedOrdersResult = await fetchAllPages<{
@@ -397,29 +430,38 @@ export async function getReorderQueue(
     if (poMetaById.size > 0) {
       // Filter by item only: a `.in()` on every non-cancelled PO id would blow
       // past the URL length limit on a long PO history. Cancelled orders are
-      // dropped below through the PO meta map.
-      const pricedItemsResult = await fetchAllPages<{
+      // dropped below through the PO meta map. Item ids are chunked so even a
+      // 500-row page stays well under the 16 KB limit.
+      type PricedItem = {
         id: string;
         purchase_order_id: string;
         item_type: ItemType;
         item_id: string;
         unit_price: number;
-      }>(() =>
-        supabase
-          .from("purchase_order_items")
-          .select("id,purchase_order_id,item_type,item_id,unit_price")
-          .in("item_id", queuedItemIds)
-          .order("id", { ascending: true }),
-      );
+      };
 
-      if (pricedItemsResult.error) {
-        return {
-          data: null,
-          error: toSafeActionError(
-            pricedItemsResult.error,
-            "Could not load the last purchase rates.",
-          ),
-        };
+      const pricedItems: PricedItem[] = [];
+
+      for (const chunk of chunkArray(queuedItemIds)) {
+        const pricedItemsResult = await fetchAllPages<PricedItem>(() =>
+          supabase
+            .from("purchase_order_items")
+            .select("id,purchase_order_id,item_type,item_id,unit_price")
+            .in("item_id", chunk)
+            .order("id", { ascending: true }),
+        );
+
+        if (pricedItemsResult.error) {
+          return {
+            data: null,
+            error: toSafeActionError(
+              pricedItemsResult.error,
+              "Could not load the last purchase rates.",
+            ),
+          };
+        }
+
+        pricedItems.push(...pricedItemsResult.data);
       }
 
       type PricedCandidate = {
@@ -432,7 +474,8 @@ export async function getReorderQueue(
 
       const candidates: PricedCandidate[] = [];
 
-      for (const item of pricedItemsResult.data) {
+      // Merge across every chunk before sorting so the newest PO still wins.
+      for (const item of pricedItems) {
         const order = poMetaById.get(item.purchase_order_id);
 
         if (!order) {
@@ -469,23 +512,15 @@ export async function getReorderQueue(
         }
       }
 
-      for (const entry of queue) {
+      for (const entry of selected) {
         entry.item.last_purchase_rate =
           lastRateByKey.get(`${entry.item.item_type}:${entry.item.item_id}`) ?? null;
       }
     }
   }
 
-  queue.sort((a, b) => {
-    if (a.headroom !== b.headroom) {
-      return a.headroom - b.headroom;
-    }
-
-    return a.item.name.localeCompare(b.item.name);
-  });
-
   return {
-    data: queue.slice(0, limit ?? 100).map((entry) => entry.item),
+    data: selected.map((entry) => entry.item),
     error: null,
   };
 }

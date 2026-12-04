@@ -4,13 +4,23 @@ import type { PostgrestError } from "@supabase/supabase-js";
 
 import { createClient } from "@/lib/supabase/server";
 import { toSafeActionError } from "@/modules/shared/errors";
-import { fetchAllPages } from "@/modules/shared/pagination";
+import {
+  chunkArray,
+  fetchAllPages,
+  POSTGREST_PAGE_SIZE,
+  type FetchAllPagesResult,
+  type PageableQuery,
+} from "@/modules/shared/pagination";
 import {
   uuidSchema,
+  type GoodsReceiptNoteRow,
   type GrnItemRow,
   type GrnPackagingDeductionRow,
   type ItemType,
+  type KitPackingMode,
   type PoStatus,
+  type PoType,
+  type ProductType,
   type PurchaseOrderItemRow,
   type SubmitGrnItemInput,
 } from "@/types/database";
@@ -40,9 +50,13 @@ import type {
   GrnProjectedStockDelta,
   ReceivablePurchaseOrder,
   ReceivablePurchaseOrderLine,
+  SubmitGrnResult,
 } from "./types";
 
 const STAFF_ROLES = ["admin", "editor"] as const;
+
+/** Free-text lookups are capped so the generated `.or(...)` stays short. */
+const SEARCH_ID_LIMIT = 50;
 
 /** Only released orders can be received (Gate 1 already happened). */
 const RECEIVABLE_STATUSES: PoStatus[] = ["sent", "partially_received"];
@@ -52,8 +66,81 @@ const RECEIVABLE_STATUSES: PoStatus[] = ["sent", "partially_received"];
 // ---------------------------------------------------------------------------
 type NameRow = { id: string; name: string };
 
+/**
+ * Runs one `.in(...)` query per id chunk and merges the pages. Keeps every
+ * PostgREST request URL comfortably under Supabase's 16 KB limit.
+ */
+async function fetchAllPagesChunked<T>(
+  ids: readonly string[],
+  queryFactory: (chunk: string[]) => PageableQuery<T>,
+): Promise<FetchAllPagesResult<T>> {
+  const rows: T[] = [];
+
+  for (const chunk of chunkArray(ids)) {
+    const result = await fetchAllPages<T>(() => queryFactory(chunk));
+
+    if (result.error) {
+      return { data: rows, error: result.error };
+    }
+
+    rows.push(...result.data);
+  }
+
+  return { data: rows, error: null };
+}
+
+/**
+ * Reads at most `wanted` rows across 1,000-row pages. Used when a single
+ * `.in(...)` filter has to be split into several bounded-id requests: each
+ * chunk only needs its own top `wanted` rows to build a correct global page.
+ */
+async function fetchUpTo<T>(
+  queryFactory: () => PageableQuery<T>,
+  wanted: number,
+): Promise<FetchAllPagesResult<T>> {
+  const rows: T[] = [];
+  let offset = 0;
+
+  while (rows.length < wanted) {
+    const to = Math.min(offset + POSTGREST_PAGE_SIZE - 1, wanted - 1);
+    const { data, error } = await queryFactory().range(offset, to);
+
+    if (error) {
+      return { data: rows, error };
+    }
+
+    const page = data ?? [];
+    rows.push(...page);
+
+    if (page.length === 0) {
+      break;
+    }
+
+    offset += page.length;
+  }
+
+  return { data: rows, error: null };
+}
+
 function mapNames(rows: NameRow[] | null | undefined): Map<string, string> {
   return new Map((rows ?? []).map((row) => [row.id, row.name] as const));
+}
+
+/** Matches the SQL ordering: received_date desc, created_at desc, id asc. */
+function compareGrnOrder(a: GoodsReceiptNoteRow, b: GoodsReceiptNoteRow): number {
+  if (a.received_date !== b.received_date) {
+    return a.received_date < b.received_date ? 1 : -1;
+  }
+
+  if (a.created_at !== b.created_at) {
+    return a.created_at < b.created_at ? 1 : -1;
+  }
+
+  if (a.id === b.id) {
+    return 0;
+  }
+
+  return a.id < b.id ? -1 : 1;
 }
 
 async function loadSupplierNames(
@@ -64,9 +151,11 @@ async function loadSupplierNames(
     return { data: new Map(), error: null };
   }
 
-  const { data, error } = await supabase.from("suppliers").select("id,name").in("id", ids);
+  const result = await fetchAllPagesChunked<NameRow>(ids, (chunk) =>
+    supabase.from("suppliers").select("id,name").in("id", chunk).order("id", { ascending: true }),
+  );
 
-  return { data: mapNames(data), error };
+  return { data: mapNames(result.data), error: result.error };
 }
 
 async function loadLocationNames(
@@ -77,12 +166,15 @@ async function loadLocationNames(
     return { data: new Map(), error: null };
   }
 
-  const { data, error } = await supabase
-    .from("storage_locations")
-    .select("id,name")
-    .in("id", ids);
+  const result = await fetchAllPagesChunked<NameRow>(ids, (chunk) =>
+    supabase
+      .from("storage_locations")
+      .select("id,name")
+      .in("id", chunk)
+      .order("id", { ascending: true }),
+  );
 
-  return { data: mapNames(data), error };
+  return { data: mapNames(result.data), error: result.error };
 }
 
 async function loadUserNames(
@@ -93,10 +185,12 @@ async function loadUserNames(
     return new Map();
   }
 
-  const { data } = await supabase.from("users").select("id,full_name").in("id", ids);
+  const result = await fetchAllPagesChunked<{ id: string; full_name: string | null }>(ids, (chunk) =>
+    supabase.from("users").select("id,full_name").in("id", chunk).order("id", { ascending: true }),
+  );
   const names = new Map<string, string>();
 
-  for (const user of data ?? []) {
+  for (const user of result.data) {
     if (user.full_name) {
       names.set(user.id, user.full_name);
     }
@@ -105,7 +199,13 @@ async function loadUserNames(
   return names;
 }
 
-type CatalogEntry = { code: string; name: string; unit_of_measure: string };
+type CatalogEntry = {
+  code: string;
+  name: string;
+  unit_of_measure: string;
+  product_type?: ProductType;
+  kit_packing_mode?: KitPackingMode | null;
+};
 
 type CatalogMaps = {
   products: Map<string, CatalogEntry>;
@@ -127,35 +227,54 @@ async function loadCatalog(
   const packaging = new Map<string, CatalogEntry>();
 
   if (productIds.length > 0) {
-    const { data, error } = await supabase
-      .from("products")
-      .select("id,sku_code,name")
-      .in("id", productIds);
+    const productRows = await fetchAllPagesChunked<{
+      id: string;
+      sku_code: string;
+      name: string;
+      product_type: ProductType;
+      kit_packing_mode: KitPackingMode | null;
+    }>(productIds, (chunk) =>
+      supabase
+        .from("products")
+        .select("id,sku_code,name,product_type,kit_packing_mode")
+        .in("id", chunk)
+        .order("id", { ascending: true }),
+    );
 
-    if (error) {
-      return { data: { products, packaging }, error };
+    if (productRows.error) {
+      return { data: { products, packaging }, error: productRows.error };
     }
 
-    for (const product of data ?? []) {
+    for (const product of productRows.data) {
       products.set(product.id, {
         code: product.sku_code,
         name: product.name,
         unit_of_measure: "pcs",
+        product_type: product.product_type,
+        kit_packing_mode: product.kit_packing_mode,
       });
     }
   }
 
   if (packagingIds.length > 0) {
-    const { data, error } = await supabase
-      .from("packaging_materials")
-      .select("id,packaging_code,name,unit_of_measure")
-      .in("id", packagingIds);
+    const packagingRows = await fetchAllPagesChunked<{
+      id: string;
+      packaging_code: string;
+      name: string;
+      unit_of_measure: string;
+    }>(packagingIds, (chunk) =>
+      supabase
+        .from("packaging_materials")
+        .select("id,packaging_code,name,unit_of_measure")
+        .in("id", chunk)
+        .order("id", { ascending: true }),
+    );
 
-    if (error) {
-      return { data: { products, packaging }, error };
+    if (packagingRows.error) {
+      return { data: { products, packaging }, error: packagingRows.error };
     }
 
-    for (const material of data ?? []) {
+    for (const material of packagingRows.data) {
       packaging.set(material.id, {
         code: material.packaging_code,
         name: material.name,
@@ -169,6 +288,11 @@ async function loadCatalog(
 
 function catalogEntry(catalog: CatalogMaps, itemType: ItemType, itemId: string) {
   return itemType === "product" ? catalog.products.get(itemId) : catalog.packaging.get(itemId);
+}
+
+/** Pack-on-order kits are assembled at dispatch time, never purchased. */
+function isPackOnOrderKit(entry: CatalogEntry | undefined): boolean {
+  return entry?.product_type === "combo_kit" && entry.kit_packing_mode === "pack_on_order";
 }
 
 async function loadPurchaseOrderItems(
@@ -256,11 +380,11 @@ export async function listReceivablePurchaseOrders(
     return { data: [], error: null };
   }
 
-  const itemsResult = await fetchAllPages<PurchaseOrderItemRow>(() =>
+  const itemsResult = await fetchAllPagesChunked<PurchaseOrderItemRow>(orderIds, (chunk) =>
     supabase
       .from("purchase_order_items")
       .select("*")
-      .in("purchase_order_id", orderIds)
+      .in("purchase_order_id", chunk)
       .order("created_at", { ascending: true })
       .order("id", { ascending: true }),
   );
@@ -328,6 +452,12 @@ export async function listReceivablePurchaseOrders(
       }
 
       const entry = catalogEntry(catalogResult.data, item.item_type, item.item_id);
+
+      // Pack-on-order kits are never purchased as finished goods: they are
+      // assembled at dispatch, so they must not appear in Quick Receive.
+      if (isPackOnOrderKit(entry)) {
+        continue;
+      }
 
       lines.push({
         purchase_order_item_id: item.id,
@@ -484,20 +614,23 @@ export async function previewGrnImpact(
   }
 
   // Projected destination stock per item (sums every batch at that location).
-  const balanceRows = await fetchAllPages<{ item_id: string; on_hand: number }>(() =>
-    supabase
-      .from("stock_balances")
-      .select("item_id,on_hand")
-      .eq("location_id", order.delivery_location_id)
-      .in(
-        "item_type",
-        Array.from(new Set(itemsResult.data.map((item) => item.item_type))),
-      )
-      .in(
-        "item_id",
-        Array.from(new Set(itemsResult.data.map((item) => item.item_id))),
-      )
-      .order("id", { ascending: true }),
+  const destinationItemIds = Array.from(
+    new Set(itemsResult.data.map((item) => item.item_id)),
+  );
+
+  const balanceRows = await fetchAllPagesChunked<{ item_id: string; on_hand: number }>(
+    destinationItemIds,
+    (chunk) =>
+      supabase
+        .from("stock_balances")
+        .select("item_id,on_hand")
+        .eq("location_id", order.delivery_location_id)
+        .in(
+          "item_type",
+          Array.from(new Set(itemsResult.data.map((item) => item.item_type))),
+        )
+        .in("item_id", chunk)
+        .order("id", { ascending: true }),
   );
 
   if (balanceRows.error) {
@@ -604,15 +737,15 @@ export async function previewGrnImpact(
     const usedByMaterial = new Map<string, { used: number; wastage: number }>();
 
     if (productIds.length > 0) {
-      const linksResult = await fetchAllPages<{
+      const linksResult = await fetchAllPagesChunked<{
         product_id: string;
         packaging_material_id: string;
         qty_per_unit: number;
-      }>(() =>
+      }>(productIds, (chunk) =>
         supabase
           .from("product_packaging_links")
           .select("product_id,packaging_material_id,qty_per_unit")
-          .in("product_id", productIds)
+          .in("product_id", chunk)
           .order("id", { ascending: true }),
       );
 
@@ -658,27 +791,37 @@ export async function previewGrnImpact(
     });
 
     if (materialIds.length > 0) {
-      const [{ data: materials, error: materialsError }, factoryBalances] = await Promise.all([
-        supabase
-          .from("packaging_materials")
-          .select("id,packaging_code,name,unit_of_measure")
-          .in("id", materialIds),
-        fetchAllPages<{ item_id: string; on_hand: number; reserved: number }>(() =>
+      const [materialsResult, factoryBalances] = await Promise.all([
+        fetchAllPagesChunked<{
+          id: string;
+          packaging_code: string;
+          name: string;
+          unit_of_measure: string;
+        }>(materialIds, (chunk) =>
           supabase
-            .from("stock_balances")
-            .select("item_id,on_hand,reserved")
-            .eq("item_type", "packaging")
-            .eq("location_id", linkedFactoryLocationId)
-            .in("item_id", materialIds)
+            .from("packaging_materials")
+            .select("id,packaging_code,name,unit_of_measure")
+            .in("id", chunk)
             .order("id", { ascending: true }),
+        ),
+        fetchAllPagesChunked<{ item_id: string; on_hand: number; reserved: number }>(
+          materialIds,
+          (chunk) =>
+            supabase
+              .from("stock_balances")
+              .select("item_id,on_hand,reserved")
+              .eq("item_type", "packaging")
+              .eq("location_id", linkedFactoryLocationId)
+              .in("item_id", chunk)
+              .order("id", { ascending: true }),
         ),
       ]);
 
-      if (materialsError) {
+      if (materialsResult.error) {
         return {
           data: null,
           error: toSafeActionError(
-            materialsError,
+            materialsResult.error,
             "Could not load the factory packaging materials.",
           ),
         };
@@ -693,6 +836,8 @@ export async function previewGrnImpact(
           ),
         };
       }
+
+      const materials = materialsResult.data;
 
       const availableByMaterial = new Map<string, number>();
 
@@ -757,7 +902,7 @@ export async function previewGrnImpact(
 // ---------------------------------------------------------------------------
 // Gate 2 submission
 // ---------------------------------------------------------------------------
-export async function submitGrn(input: SubmitGrnInput): Promise<ActionResult<GrnDetail>> {
+export async function submitGrn(input: SubmitGrnInput): Promise<ActionResult<SubmitGrnResult>> {
   const parsed = submitGrnInputSchema.safeParse(input);
   if (!parsed.success) {
     return { data: null, error: formatZodError(parsed.error) };
@@ -790,7 +935,20 @@ export async function submitGrn(input: SubmitGrnInput): Promise<ActionResult<Grn
     return { data: null, error: "Could not submit the goods receipt note." };
   }
 
-  return getGrnDetail(created.grn_id);
+  // The GRN is committed at this point. A failed detail read must never be
+  // reported as a failed submission — that would invite a double-booking.
+  const detailResult = await getGrnDetail(created.grn_id);
+
+  return {
+    data: {
+      grn_id: created.grn_id,
+      grn_number: created.grn_number,
+      po_status: created.po_status,
+      detail: detailResult.data,
+      detail_error: detailResult.error,
+    },
+    error: null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -844,8 +1002,16 @@ export async function listGrns(filter: GrnFilter = {}): Promise<ActionResult<Grn
 
   if (term) {
     const [poMatches, supplierMatches] = await Promise.all([
-      supabase.from("purchase_orders").select("id").ilike("po_number", `%${term}%`).limit(200),
-      supabase.from("suppliers").select("id").ilike("name", `%${term}%`).limit(200),
+      supabase
+        .from("purchase_orders")
+        .select("id")
+        .ilike("po_number", `%${term}%`)
+        .limit(SEARCH_ID_LIMIT),
+      supabase
+        .from("suppliers")
+        .select("id")
+        .ilike("name", `%${term}%`)
+        .limit(SEARCH_ID_LIMIT),
     ]);
 
     if (poMatches.error) {
@@ -866,52 +1032,73 @@ export async function listGrns(filter: GrnFilter = {}): Promise<ActionResult<Grn
     searchSupplierIds = (supplierMatches.data ?? []).map((row) => row.id);
   }
 
+  const pageSize = limit ?? 50;
   const start = offset ?? 0;
+  const wanted = start + pageSize;
 
-  let query = supabase
-    .from("goods_receipt_notes")
-    .select("*")
-    .order("received_date", { ascending: false })
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: true })
-    .range(start, start + (limit ?? 50) - 1);
+  // `po_type` lives on the purchase order, so a filter can expand to every PO
+  // id of that type. Each id chunk gets its own query (keeping the URL bounded)
+  // and `fetchUpTo` returns that chunk's top `wanted` rows; the merged, sorted
+  // union is then sliced to the requested page.
+  const buildQuery = (poIdChunk: string[] | null) => {
+    let query = supabase
+      .from("goods_receipt_notes")
+      .select("*")
+      .order("received_date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true });
 
-  if (purchase_order_id) {
-    query = query.eq("purchase_order_id", purchase_order_id);
-  }
-
-  if (supplier_id) {
-    query = query.eq("supplier_id", supplier_id);
-  }
-
-  if (poTypeIds) {
-    query = query.in("purchase_order_id", poTypeIds);
-  }
-
-  if (term) {
-    const orParts = [
-      `grn_number.ilike.%${term}%`,
-      `supplier_invoice_number.ilike.%${term}%`,
-    ];
-
-    if (searchSupplierIds.length > 0) {
-      orParts.push(`supplier_id.in.(${searchSupplierIds.join(",")})`);
+    if (purchase_order_id) {
+      query = query.eq("purchase_order_id", purchase_order_id);
     }
 
-    if (searchPoIds.length > 0) {
-      orParts.push(`purchase_order_id.in.(${searchPoIds.join(",")})`);
+    if (supplier_id) {
+      query = query.eq("supplier_id", supplier_id);
     }
 
-    query = query.or(orParts.join(","));
+    if (poIdChunk) {
+      query = query.in("purchase_order_id", poIdChunk);
+    }
+
+    if (term) {
+      const orParts = [
+        `grn_number.ilike.%${term}%`,
+        `supplier_invoice_number.ilike.%${term}%`,
+      ];
+
+      if (searchSupplierIds.length > 0) {
+        orParts.push(`supplier_id.in.(${searchSupplierIds.join(",")})`);
+      }
+
+      if (searchPoIds.length > 0) {
+        orParts.push(`purchase_order_id.in.(${searchPoIds.join(",")})`);
+      }
+
+      query = query.or(orParts.join(","));
+    }
+
+    return query;
+  };
+
+  const poIdChunks: Array<string[] | null> = poTypeIds ? chunkArray(poTypeIds) : [null];
+  const collected: GoodsReceiptNoteRow[] = [];
+
+  for (const poIdChunk of poIdChunks) {
+    const result = await fetchUpTo<GoodsReceiptNoteRow>(() => buildQuery(poIdChunk), wanted);
+
+    if (result.error) {
+      return {
+        data: null,
+        error: toSafeActionError(result.error, "Could not load the GRN history."),
+      };
+    }
+
+    collected.push(...result.data);
   }
 
-  const { data: grns, error } = await query;
+  const grns = collected.sort(compareGrnOrder).slice(start, start + pageSize);
 
-  if (error) {
-    return { data: null, error: toSafeActionError(error, "Could not load the GRN history.") };
-  }
-
-  if (!grns || grns.length === 0) {
+  if (grns.length === 0) {
     return { data: [], error: null };
   }
 
@@ -919,14 +1106,20 @@ export async function listGrns(filter: GrnFilter = {}): Promise<ActionResult<Grn
   const poIds = Array.from(new Set(grns.map((grn) => grn.purchase_order_id)));
 
   const [itemsResult, purchaseOrdersResult, supplierNames, locationNames] = await Promise.all([
-    fetchAllPages<GrnItemRow>(() =>
+    fetchAllPagesChunked<GrnItemRow>(grnIds, (chunk) =>
       supabase
         .from("grn_items")
         .select("*")
-        .in("grn_id", grnIds)
+        .in("grn_id", chunk)
         .order("id", { ascending: true }),
     ),
-    supabase.from("purchase_orders").select("id,po_number,po_type").in("id", poIds),
+    fetchAllPagesChunked<{ id: string; po_number: string; po_type: PoType }>(poIds, (chunk) =>
+      supabase
+        .from("purchase_orders")
+        .select("id,po_number,po_type")
+        .in("id", chunk)
+        .order("id", { ascending: true }),
+    ),
     loadSupplierNames(
       supabase,
       Array.from(new Set(grns.map((grn) => grn.supplier_id))),
@@ -1130,19 +1323,28 @@ export async function getGrnDetail(grnId: string): Promise<ActionResult<GrnDetai
   >();
 
   if (batchIds.length > 0) {
-    const { data: batches, error: batchesError } = await supabase
-      .from("batches")
-      .select("id,batch_number,mfg_date,expiry_date,batch_mrp")
-      .in("id", batchIds);
+    const batchesResult = await fetchAllPagesChunked<{
+      id: string;
+      batch_number: string;
+      mfg_date: string | null;
+      expiry_date: string;
+      batch_mrp: number;
+    }>(batchIds, (chunk) =>
+      supabase
+        .from("batches")
+        .select("id,batch_number,mfg_date,expiry_date,batch_mrp")
+        .in("id", chunk)
+        .order("id", { ascending: true }),
+    );
 
-    if (batchesError) {
+    if (batchesResult.error) {
       return {
         data: null,
-        error: toSafeActionError(batchesError, "Could not load the GRN batches."),
+        error: toSafeActionError(batchesResult.error, "Could not load the GRN batches."),
       };
     }
 
-    for (const batch of batches ?? []) {
+    for (const batch of batchesResult.data) {
       batchById.set(batch.id, batch);
     }
   }
@@ -1163,10 +1365,18 @@ export async function getGrnDetail(grnId: string): Promise<ActionResult<GrnDetai
 
   const [materialsResult, factoryNames, userNameById] = await Promise.all([
     materialIds.length > 0
-      ? supabase
-          .from("packaging_materials")
-          .select("id,packaging_code,name,unit_of_measure")
-          .in("id", materialIds)
+      ? fetchAllPagesChunked<{
+          id: string;
+          packaging_code: string;
+          name: string;
+          unit_of_measure: string;
+        }>(materialIds, (chunk) =>
+          supabase
+            .from("packaging_materials")
+            .select("id,packaging_code,name,unit_of_measure")
+            .in("id", chunk)
+            .order("id", { ascending: true }),
+        )
       : Promise.resolve({ data: emptyMaterials, error: null }),
     loadLocationNames(supabase, factoryLocationIds),
     loadUserNames(supabase, [grn.received_by]),
