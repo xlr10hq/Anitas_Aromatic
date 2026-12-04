@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef, useState, type DragEvent } from "react";
+import { useRouter } from "next/navigation";
 import {
   CloudUploadIcon,
   DownloadMinimalisticIcon,
@@ -30,6 +31,7 @@ import {
 import type {
   BulkImportResult,
   BulkImportSummary,
+  BulkRowResult,
   BulkRowStatus,
   BuyerImportRow,
   PackagingImportRow,
@@ -43,6 +45,8 @@ type PreviewRow = {
   /** Row number in the uploaded sheet (header is row 1). */
   sheetRow: number;
   values: Record<string, unknown>;
+  /** Client parse/coercion errors. These rows are never sent to the server. */
+  localErrors: string[];
   status: PreviewStatus;
   message: string;
 };
@@ -96,6 +100,7 @@ function runImporter(
 export function BulkImportPanel() {
   const inputId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const router = useRouter();
 
   const [entity, setEntity] = useState<ImportEntityId>("products");
   const [fileName, setFileName] = useState<string | null>(null);
@@ -202,6 +207,7 @@ export function BulkImportPanel() {
         coerced.map((row) => ({
           sheetRow: row.rowNumber,
           values: row.values,
+          localErrors: row.errors,
           status: row.errors.length > 0 ? "error" : "queued",
           message: row.errors.length > 0 ? row.errors.join(" ") : "Ready to validate.",
         })),
@@ -235,13 +241,26 @@ export function BulkImportPanel() {
       return;
     }
 
+    // Rows with client parse errors never reach the server: a dropped cell
+    // would otherwise let the action apply a silent default (e.g. 0% discount).
+    const sendable = rows.flatMap((row, index) =>
+      row.localErrors.length === 0 ? [{ index, values: row.values }] : [],
+    );
+
+    if (sendable.length === 0) {
+      setActionError(
+        "Every row has a client-side parse error. Fix those cells (or re-upload) before validating.",
+      );
+      return;
+    }
+
     setBusy(dryRun ? "validate" : "import");
     setActionError(null);
 
     try {
       const result = await runImporter(
         entity,
-        rows.map((row) => row.values),
+        sendable.map((row) => row.values),
         dryRun,
       );
 
@@ -252,10 +271,25 @@ export function BulkImportPanel() {
         return;
       }
 
-      const serverRows = result.data.rows;
+      // Server row numbers are relative to the filtered array, so map them back
+      // to the preview indexes before touching state.
+      const serverByPreviewIndex = new Map<number, BulkRowResult>();
+      for (const serverRow of result.data.rows) {
+        const sent = sendable[serverRow.rowNumber - 2];
+
+        if (sent) {
+          serverByPreviewIndex.set(sent.index, serverRow);
+        }
+      }
+
       setRows((current) =>
         current.map((row, index) => {
-          const serverRow = serverRows.find((candidate) => candidate.rowNumber === index + 2);
+          // Local parse errors always win: keep the row flagged and unsent.
+          if (row.localErrors.length > 0) {
+            return row;
+          }
+
+          const serverRow = serverByPreviewIndex.get(index);
 
           if (!serverRow) {
             return row;
@@ -273,6 +307,21 @@ export function BulkImportPanel() {
 
       if (!dryRun) {
         setCommitted(true);
+        // Masters/opening-stock pickers elsewhere on the page use server props.
+        router.refresh();
+      }
+    } catch (cause) {
+      if (dryRun) {
+        setActionError(
+          formatMasterError(cause, "Could not validate these rows. Please try again."),
+        );
+      } else {
+        const detail = formatMasterError(cause, "");
+        setActionError(
+          `Import failed mid-way. Some rows may already have been saved — refresh and review before retrying.${
+            detail ? ` ${detail}` : ""
+          }`,
+        );
       }
     } finally {
       setBusy(null);
@@ -282,6 +331,7 @@ export function BulkImportPanel() {
   const validCount = rows.filter((row) => row.status === "valid").length;
   const errorCount = rows.filter((row) => row.status === "error").length;
   const importedCount = rows.filter((row) => row.status === "imported").length;
+  const skippedCount = rows.filter((row) => row.localErrors.length > 0).length;
 
   return (
     <section
@@ -447,6 +497,7 @@ export function BulkImportPanel() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="tnum text-[11px] text-muted">
                 {rows.length} rows · {validCount} valid · {errorCount} errors
+                {skippedCount > 0 ? ` · ${skippedCount} skipped (parse errors)` : ""}
                 {importedCount > 0 ? ` · ${importedCount} imported` : ""}
               </p>
               <div className="flex flex-wrap items-center gap-2">
@@ -468,9 +519,11 @@ export function BulkImportPanel() {
                     rows.every((row) => row.status !== "valid")
                   }
                 >
-                  {busy === "import"
-                    ? "Importing…"
-                    : `Import ${validCount} valid row${validCount === 1 ? "" : "s"}`}
+                  {committed
+                    ? "Import complete"
+                    : busy === "import"
+                      ? "Importing…"
+                      : `Import ${validCount} valid row${validCount === 1 ? "" : "s"}`}
                 </Button>
               </div>
             </div>
@@ -494,6 +547,12 @@ export function BulkImportPanel() {
                   {summary.total} rows · {summary.valid} valid · {summary.duplicate} duplicates ·{" "}
                   {summary.error} errors · {summary.imported} imported
                 </span>
+                {skippedCount > 0 ? (
+                  <span className="mt-1 block text-[11px]">
+                    {skippedCount} row{skippedCount === 1 ? "" : "s"} with parse errors{" "}
+                    {committed ? "were" : "will be"} skipped and never sent to the server.
+                  </span>
+                ) : null}
               </InlineNotice>
             ) : null}
 

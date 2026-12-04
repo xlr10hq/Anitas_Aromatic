@@ -62,12 +62,11 @@ export const IMPORT_TEMPLATES: Record<ImportEntityId, ImportTemplate> = {
         kind: "text",
         hint: "Must match an existing manufacturer supplier name.",
       },
-      { key: "rupyz_product_id", kind: "text", hint: "Optional Phase 2 external id." },
       { key: "is_active", kind: "boolean", hint: "TRUE/FALSE, default TRUE." },
     ],
     exampleRows: [
-      ["OIL-100-MASSAGE", "100 ml Massage Oil", "single_product", true, "", 899, 12, "Anita Aromatics", "", true],
-      ["KIT-MANICURE", "Manicure Cocktail Kit", "combo_kit", true, "pre_packed", 1299, 6, "", "", true],
+      ["OIL-100-MASSAGE", "100 ml Massage Oil", "single_product", true, "", 899, 12, "Anita Aromatics", true],
+      ["KIT-MANICURE", "Manicure Cocktail Kit", "combo_kit", true, "pre_packed", 1299, 6, "", true],
     ],
   },
   packaging: {
@@ -128,7 +127,6 @@ export const IMPORT_TEMPLATES: Record<ImportEntityId, ImportTemplate> = {
     label: "Buyers",
     description: "Distributors, wholesale retailers, salons and D2C buyers. Distributor consignment locations are auto-created.",
     columns: [
-      { key: "rupyz_customer_id", kind: "text", hint: "Optional external customer id." },
       { key: "company_name", required: true, kind: "text", hint: "Unique company name up to 200 characters." },
       {
         key: "buyer_type",
@@ -149,8 +147,8 @@ export const IMPORT_TEMPLATES: Record<ImportEntityId, ImportTemplate> = {
       { key: "is_active", kind: "boolean", hint: "TRUE/FALSE, default TRUE." },
     ],
     exampleRows: [
-      ["RUP-1001", "Bloom Beauty Distributors", "distributor", "27BBBBB0000B1Z6", 18, "30 days", "West", "Mumbai", "Maharashtra", "Neha Kulkarni", "+91 98200 11111", "neha@example.com", true],
-      ["", "Aroma Salon & Spa", "salon", "", 10, "15 days", "South", "Pune", "Maharashtra", "Karan Mehta", "+91 90000 11111", "karan@example.com", true],
+      ["Bloom Beauty Distributors", "distributor", "27BBBBB0000B1Z6", 18, "30 days", "West", "Mumbai", "Maharashtra", "Neha Kulkarni", "+91 98200 11111", "neha@example.com", true],
+      ["Aroma Salon & Spa", "salon", "", 10, "15 days", "South", "Pune", "Maharashtra", "Karan Mehta", "+91 90000 11111", "karan@example.com", true],
     ],
   },
 };
