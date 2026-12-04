@@ -10,8 +10,8 @@
 | `/` | `src/app/page.tsx` | Redirects to `/dashboard` |
 | `/login` | `src/app/login/page.tsx` | **Live** — Supabase password sign-in, `safe-next-path` redirect |
 | `/dashboard` | `src/app/(app)/dashboard/page.tsx` | Static shell (module cards + status key); no live data |
-| `/inventory` | `src/app/(app)/inventory/page.tsx` | Placeholder table — empty rows, no Server Actions wired |
-| `/buying` | `src/app/(app)/buying/page.tsx` | Placeholder — PO/GRN not connected |
+| `/inventory` | `src/app/(app)/inventory/page.tsx` | **Live** — `listFactoryPackagingBalances` grouped by factory, material search, shortage/low-stock filters, `Healthy`/`Low Stock`/`Shortage` pills; admin/editor "Send Packaging to Factory" drawer wired to `transferPackagingToFactory` |
+| `/buying` | `src/app/(app)/buying/page.tsx` | **Live (admin/editor)** — `getReorderQueue` (products) with one-click Generate PO; `listPurchaseOrders` with server-backed search/status filters via URL params (500-match cap); PO drawer with line editor, debounced `checkFactoryPackagingSufficiency` warning, Gate 1 approval, send/cancel/delete, and client-side PDF |
 | `/orders` | `src/app/(app)/orders/page.tsx` | Placeholder — pricing/dispatch not connected |
 | `/distributors` | `src/app/(app)/distributors/page.tsx` | Placeholder — claims/reorder not connected |
 | `/masters` | `src/app/(app)/masters/page.tsx` | **Live** — redirects to `/masters/locations` |
@@ -24,6 +24,15 @@
 | `/onboarding` | `src/app/(app)/onboarding/page.tsx` | **Live (admin-only)** — client-side `.xlsx`/`.csv` bulk importer for Products / Packaging / Suppliers / Buyers with dry-run validation and commit; opening stock form wired to `initialize_opening_stock`; linked from the sidebar Quick Actions |
 
 `src/app/(app)/layout.tsx` guards every `(app)` route via `auth.getUser()` and redirects to `/login`. `src/lib/masters-access.ts` re-reads the caller's `users.role` on each masters page to decide which controls render; RLS remains the source of truth.
+
+**Sprint 4 (Packaging Transfers & Purchase Orders) contract notes**
+- `/inventory` is readable by every role (`listFactoryPackagingBalances` masks supplier names for viewers); transfers are admin/editor only. `/buying` is admin/editor only — viewers get `MastersAccessRestricted`.
+- PO writes are admin-only: create/edit draft, approve (Gate 1), mark sent, cancel and delete draft. Approval always confirms first and needs ≥1 line; editors can view POs and download the PDF but see no write actions.
+- The PO drawer diffs draft header fields and line items against a rolling baseline. Line write-intent is recorded before the RPC, so a committed replace whose detail refetch fails is still rewritten on retry.
+- Factory packaging sufficiency is debounced (450 ms) and re-runs when the manufacturer or product quantities change. It expands each product through its BOM and reports `shortage_qty` per material; packaging POs skip the check.
+- The PO PDF is rendered in the browser from `getPurchaseOrderPrintData()` via lazily imported `jspdf`. Standard PDF fonts lack the rupee glyph, so the document uses the formal `Rs.` prefix while the UI keeps `₹`.
+- Reorder queue is fetched for products only (`item_type: "product"`); packaging replenishment still uses the packaging master screens. `sent → partially_received/closed` needs the Sprint 5 GRN flow, so the UI stops at Sent.
+- PO list search (`q`) and status are URL-backed server filters (`?q=&status=`), so older orders are reachable; the backend has no offset yet, so the screen shows up to 500 matches and warns when capped. Search matches PO number/notes only (supplier-name search is logged as a backend request).
 
 **Sprint 3 (Buyers, Offers & Onboarding) contract notes**
 - Buyers/offers are readable by `admin` + `editor` only (RLS); viewers get `MastersAccessRestricted`. Writes are `requireAdmin`, so Add/Edit/Activate render for admins only.
@@ -67,10 +76,20 @@
 - `bulk-import-panel.tsx` — `BulkImportPanel`: entity tabs, browser template download, drag/drop upload, client parsing + required-header check, row preview with status pills, dry-run validation, commit and summary
 - `opening-stock-form.tsx` — `OpeningStockForm`: location/item pickers, product batch fields (number, mfg/expiry, MRP), quantity/notes, RPC submit, confirmation and session-local recent list
 
+**`src/components/inventory/`**
+- `inventory-screen.tsx` — `InventoryScreen`: `groups`, `locations`, `packagingMaterials`, `canTransfer`, `initialError`; factory tabs, status filters/pills, transfer action
+- `packaging-transfer-drawer.tsx` — `PackagingTransferDrawer`: source (Main Office) / factory / material / quantity / notes, fieldset lock, `transferPackagingToFactory`
+
+**`src/components/buying/`**
+- `buying-screen.tsx` — `BuyingScreen`: `reorderQueue`, `purchaseOrders`, drawer option lists, `canManage`, `canRead`; segmented Reorder Queue / Purchase Orders views
+- `purchase-order-drawer.tsx` — `PurchaseOrderDrawer`: create/detail/edit, line-item editor, debounced packaging warning, Gate 1 approval, send/cancel/delete, PDF download
+
 Both tables and drawers lock dismissal while a save is in flight (`closeDisabled`), and every server-action result is passed through `formatMasterError` before rendering.
 
 **`src/lib/`**
 - `masters.ts` — enum labels/options for locations, suppliers, packaging, products, buyers and offers (`BUYER_TYPE_*`, `OFFER_TYPE_*`), `formatInr` (`₹1,299.00`) and `DD MMM YYYY` formatting used by every masters screen
+- `procurement.ts` — PO status labels/tones, packaging stock status helper, and `calculatePoTotals` mirroring the DB total/round-off trigger
+- `po-pdf.ts` — browser-only monochrome PO PDF renderer (`jspdf` imported lazily); no PDF work on the Worker
 - `onboarding.ts` — import templates/columns, header normalisation, cell coercion (number/boolean/enum/date), row errors and required-column checks
 - `xlsx.ts` — browser-only template generation and `.xlsx`/`.csv` parsing; `xlsx` (new UI dependency) is imported lazily inside these helpers
 - `masters-access.ts` — `getMastersAccess()` role gate for masters pages
@@ -87,7 +106,9 @@ Both tables and drawers lock dismissal while a save is in flight (`closeDisabled
 - `quick-receive-drawer.tsx` — `QuickReceiveDrawer`: `open`, `onClose` (GRN form not wired)
 - `theme-toggle.tsx`, `workspace-switcher.tsx` — no props
 
-`src/lib/masters.ts` holds the enum labels/options, `formatInr` and `DD MMM YYYY` formatting used by every masters screen. `src/lib/onboarding.ts` + `src/lib/xlsx.ts` own the browser-only bulk-import pipeline. `src/lib/navigation.ts` owns the six module tiles.
+`src/lib/masters.ts` holds the enum labels/options, `formatInr` and `DD MMM YYYY` formatting used by every masters screen. `src/lib/onboarding.ts` + `src/lib/xlsx.ts` own the browser-only bulk-import pipeline, and `src/lib/procurement.ts` + `src/lib/po-pdf.ts` own procurement labels/totals and the browser PDF. `src/lib/navigation.ts` owns the six module tiles.
+
+**Sprint 4 navigation:** the existing `/inventory` and `/buying` module tiles now open live screens; no sidebar changes were needed.
 
 **Sprint 3 navigation:** `/onboarding` is reachable from the sidebar Quick Actions ("Bulk onboarding"); Buyers and Offers are live chips in the masters sub-nav.
 
@@ -100,8 +121,10 @@ Log gaps here instead of editing backend files. Hand the row to the backend owne
 | :--- | :--- | :--- | :--- |
 | 2026-12-04 | `/masters/products` | `updateProduct` accepts core fields only, so an edit writes core → BOM → kit as three separate calls. A failure after the core update succeeds can leave the BOM or kit children stale. Needed: an atomic `update_product_with_links(...)` RPC/action that also takes optional `packaging_links` / `kit_components` (the create path already has `create_product_with_links`). | Open |
 | 2026-12-04 | `/masters/products` | Product writes are `requireAdmin` + RLS admin-only, but the Sprint 2 brief assumed `editor` could edit products. Confirm the intended write role: grant editors product writes, or keep the screen admin-only (current behaviour). | Open |
+| 2026-12-04 | `/inventory` | `listFactoryPackagingBalances()` only returns factory balances; there is no per-location balance action for the Main Office source. The transfer drawer therefore shows aggregate `on_hand` across all locations and relies on the RPC to reject insufficient Main Office stock. Needed: `listPackagingBalancesAtLocation(locationId)` (admin/editor) for an accurate source-availability hint. | Open |
+| 2026-12-04 | `/buying` | `getReorderQueue()` does not expose a purchase rate or last cost, so "Generate PO" pre-fills `unit_price = 0` and the buyer must type the rate. Needed: `last_purchase_rate` / `default_cost_price` on the queue item (or a products `cost_price` lookup) to suggest a rate. | Open |
+| 2026-12-04 | `/buying` | `purchaseOrderFilterSchema` supports `search`, `status` and `limit` (max 500) but no `offset`/cursor, and search only matches `po_number`/`notes` — not supplier name. The page filters server-side but caps at 500 newest matches. Needed: offset/cursor pagination and supplier-name search. | Open |
 | 2026-12-04 | `/onboarding` | No Server Action lists `batches` or `stock_movements` for a location, so "Recently initialized" is session-only. Needed: an admin/editor read action such as `listRecentBatches(locationId?)` returning product, batch number, expiry, MRP, quantity and timestamp for the last N opening balances. | Open |
 | 2026-12-04 | `/onboarding` | Bulk import actions process every row sequentially inside one request; the UI caps uploads at 500 rows and shows only an indeterminate progress bar. If larger sheets are needed, add chunked/background import with per-row status polling. | Open |
 | 2026-12-04 | `/masters/buyers`, `/masters/offers`, `src/modules/onboarding/*` | Buyers, offers and the bulk importers still return raw PostgREST/RPC `error.message` strings. The frontend sanitizes them with `formatMasterError`, but these actions should return safe, structured errors. | Open |
-| 2026-12-03 | `/masters/packaging` | `listPackagingMaterials()` has no aggregated `on_hand` balance, so the Reorder Alert Level column shows the configured threshold only. Needed: `on_hand` (summed per `packaging_material_id` across channels) to map Healthy `>= reorder_point` → `healthy`, below → `warning`, `0` → `critical`. | Open |
 | 2026-12-03 | `src/modules/masters/*` | `locations.ts`, `packaging.ts`, `suppliers.ts` and `auth.ts` still return raw PostgREST `error.message` strings (table/constraint/RLS text). The frontend now sanitizes them with `formatMasterError`, but the server actions should return safe, structured errors in the next backend sprint. | Open |
