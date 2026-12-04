@@ -192,9 +192,9 @@ export function ProductDrawer({
   // moves during a save, so "did this admin edit the BOM/kit?" stays answerable
   // even after a core update returns newer server data.
   const openedDetailRef = useRef<ProductDetail | null>(null);
-  // Set once this drawer session has written a section. Needed so a retry after
-  // a partial failure still rewrites a section the admin reverted (e.g. the
-  // combo→single pre-clear wiped the kit, then the admin restored it).
+  // Set once this drawer session has *attempted* a section write, before the
+  // RPC is awaited. A successful write can still be followed by a failed detail
+  // refetch, so marking afterwards would leave a committed change untracked.
   const bomMutatedRef = useRef(false);
   const kitMutatedRef = useRef(false);
 
@@ -585,13 +585,13 @@ export function ProductDrawer({
     // Clear children while the row is still a combo kit: the database trigger
     // rejects kit rows whose parent is no longer a combo kit.
     if (base.product_type !== "combo_kit" && baseline.kit_components.length > 0) {
+      kitMutatedRef.current = true;
       const cleared = await replaceKitComponents(productId, []);
 
       if (cleared.error || !cleared.data) {
         return cleared;
       }
 
-      kitMutatedRef.current = true;
       applyBaseline(cleared.data);
     }
 
@@ -603,32 +603,29 @@ export function ProductDrawer({
 
     applyBaseline(core.data);
 
-    if (
-      (bomDirty || bomMutatedRef.current) &&
-      !sameBom(baseline.packaging_links, bom)
-    ) {
+    // Once this session has attempted a section write, always rewrite that
+    // section on retry. `baseline` cannot be trusted after a write whose detail
+    // refetch failed, so a form reverted to the opened values must still be
+    // pushed back to the database.
+    if (bomDirty || bomMutatedRef.current) {
+      bomMutatedRef.current = true;
       const links = await replaceProductPackagingLinks(productId, bom);
 
       if (links.error || !links.data) {
         return links;
       }
 
-      bomMutatedRef.current = true;
       applyBaseline(links.data);
     }
 
-    if (
-      base.product_type === "combo_kit" &&
-      (kitDirty || kitMutatedRef.current) &&
-      !sameKit(baseline.kit_components, kit)
-    ) {
+    if (base.product_type === "combo_kit" && (kitDirty || kitMutatedRef.current)) {
+      kitMutatedRef.current = true;
       const children = await replaceKitComponents(productId, kit);
 
       if (children.error || !children.data) {
         return children;
       }
 
-      kitMutatedRef.current = true;
       applyBaseline(children.data);
     }
 
