@@ -19,10 +19,18 @@
 | `/masters/suppliers` | `src/app/(app)/masters/suppliers/page.tsx` | **Live** — `listSuppliers`, create/update/toggle, category tabs, search; viewer sees access-restricted state |
 | `/masters/packaging` | `src/app/(app)/masters/packaging/page.tsx` | **Live** — `listPackagingMaterials`, create/update/toggle, category chips, linked supplier column |
 | `/masters/products` | `src/app/(app)/masters/products/page.tsx` | **Live** — `listProducts`, `getProductDetail`, `createProduct`, `updateProduct`, `toggleProductActive`, `replaceProductPackagingLinks`, `replaceKitComponents`; type tabs with counts, SKU/name search, active-only filter; create/edit drawer with packaging BOM + conditional combo-kit configurator; `loading.tsx` skeleton |
-| `/masters/buyers` | — | Upcoming (Sprint 3) — disabled chip in masters sub-nav |
-| `/masters/offers` | — | Upcoming (Sprint 3) — disabled chip in masters sub-nav |
+| `/masters/buyers` | `src/app/(app)/masters/buyers/page.tsx` | **Live** — `listBuyers`, `getBuyerDetail`, `createBuyer`, `updateBuyer`, `toggleBuyerActive`; type tabs with counts, buyer/GSTIN/contact search, active-only filter, distributor consignment column; create/edit drawer (admin) with auto-managed consignment card; viewers see access-restricted state |
+| `/masters/offers` | `src/app/(app)/masters/offers/page.tsx` | **Live** — `listOffers`, `createOffer`, `updateOffer`, `toggleOfferActive`; offer-type tabs with counts, title/product search, active-only filter; create/edit drawer with live preview calculator (billed/free units, effective discount, net payable) |
+| `/onboarding` | `src/app/(app)/onboarding/page.tsx` | **Live (admin-only)** — client-side `.xlsx`/`.csv` bulk importer for Products / Packaging / Suppliers / Buyers with dry-run validation and commit; opening stock form wired to `initialize_opening_stock`; linked from the sidebar Quick Actions |
 
 `src/app/(app)/layout.tsx` guards every `(app)` route via `auth.getUser()` and redirects to `/login`. `src/lib/masters-access.ts` re-reads the caller's `users.role` on each masters page to decide which controls render; RLS remains the source of truth.
+
+**Sprint 3 (Buyers, Offers & Onboarding) contract notes**
+- Buyers/offers are readable by `admin` + `editor` only (RLS); viewers get `MastersAccessRestricted`. Writes are `requireAdmin`, so Add/Edit/Activate render for admins only.
+- Buyer/offer edits send only the fields the admin changed against the opened row, so an untouched field cannot overwrite a concurrent edit. Distributor consignment locations and reorder dates are DB-managed and never sent.
+- Offer updates include `offer_type` only when it changed; when supplied, the action clears the mutually exclusive buy/free/discount fields and the DB CHECK is final.
+- Excel parsing and template generation run only in the browser (`xlsx` is dynamically imported). The Worker receives typed JSON rows only; imports always run `dryRun` first, then commit, and row results are mapped back to sheet row numbers.
+- Opening stock is admin-only and always posts through `initialize_opening_stock()`. Pack-on-order kits are excluded from the product picker. The "recently initialized" list is session-local because no batch/ledger list action exists yet (see Open Backend Requests).
 
 **Sprint 2 (Products) contract notes**
 - The screen uses the contract's real names, not the brief's shorthand: `product_type` is `single_product` | `kit_only_item` | `combo_kit`, BOM rows use `qty_per_unit` and kit rows use `qty_per_kit`.
@@ -43,7 +51,7 @@
 - `status-pill.tsx` — `StatusPill`: `tone` (`healthy|warning|critical|neutral`), `label`
 
 **`src/components/masters/`**
-- `masters-nav.tsx` — `MastersNav`: segmented sub-navigation (Locations, Suppliers, Packaging Materials, Products) + disabled Sprint 3 directory chips
+- `masters-nav.tsx` — `MastersNav`: segmented sub-navigation across all six masters directories (Locations, Suppliers, Packaging, Products, Buyers, Offers)
 - `locations-screen.tsx` — `LocationsScreen`: `initialRows`, `initialError`, `canManage`
 - `suppliers-screen.tsx` — `SuppliersScreen`: `initialRows`, `initialError`, `canManage`, `canReadSuppliers`
 - `packaging-screen.tsx` — `PackagingScreen`: `initialRows`, `initialSuppliers`, `initialSupplierError`, `initialError`, `canManage`
@@ -51,18 +59,27 @@
 - `product-drawer.tsx` — `ProductDrawer`: `open`, `productId` (`null` = create), `packagingMaterials`, `packagingError`, `manufacturers`, `manufacturerError`, `setOptions`, `onClose`, `onSaved`; hydrates edit via `getProductDetail`, BOM repeater with duplicate-select guards, conditional combo-kit packing-mode cards + component repeater, client Zod validation against `createProductSchema` / `updateProductSchema`
 - `badges.tsx` — `MasterBadge` (neutral category pill), `ActiveIndicator` (StatusPill)
 - `access-restricted.tsx` — `MastersAccessRestricted`: RLS-denied empty state
+- `buyers-screen.tsx` / `buyer-drawer.tsx` — `BuyersScreen` (`initialRows`, `initialError`, `canManage`, `canRead`) and `BuyerDrawer` (`open`, `buyerId`), partial-payload edits, distributor consignment card
+- `offers-screen.tsx` / `offer-drawer.tsx` — `OffersScreen` (`initialRows`, `initialError`, `products`, `productError`, `canManage`, `canRead`) and `OfferDrawer` (`open`, `offer`, `products`, `productsError`); exports `calculateOfferPreview` for the live calculator
+
+**`src/components/onboarding/`**
+- `onboarding-screen.tsx` — `OnboardingScreen`: composes both panels and the page header
+- `bulk-import-panel.tsx` — `BulkImportPanel`: entity tabs, browser template download, drag/drop upload, client parsing + required-header check, row preview with status pills, dry-run validation, commit and summary
+- `opening-stock-form.tsx` — `OpeningStockForm`: location/item pickers, product batch fields (number, mfg/expiry, MRP), quantity/notes, RPC submit, confirmation and session-local recent list
 
 Both tables and drawers lock dismissal while a save is in flight (`closeDisabled`), and every server-action result is passed through `formatMasterError` before rendering.
 
 **`src/lib/`**
-- `masters.ts` — enum labels/options for locations, suppliers, packaging and products (`PRODUCT_TYPE_*`, `KIT_PACKING_MODE_*`), `formatInr` (`₹1,299.00`) and `DD MMM YYYY` formatting used by the four masters screens
+- `masters.ts` — enum labels/options for locations, suppliers, packaging, products, buyers and offers (`BUYER_TYPE_*`, `OFFER_TYPE_*`), `formatInr` (`₹1,299.00`) and `DD MMM YYYY` formatting used by every masters screen
+- `onboarding.ts` — import templates/columns, header normalisation, cell coercion (number/boolean/enum/date), row errors and required-column checks
+- `xlsx.ts` — browser-only template generation and `.xlsx`/`.csv` parsing; `xlsx` (new UI dependency) is imported lazily inside these helpers
 - `masters-access.ts` — `getMastersAccess()` role gate for masters pages
 - `format-master-error.ts` — `formatMasterError(rawError, fallback)`: strips raw PostgREST/SQL detail and maps duplicate/reference/RLS/network failures to safe copy
 - `navigation.ts` — the six module tiles
 
 **`src/components/layout/`**
 - `app-shell.tsx` — `AppShell`: `user`, `children`; owns the command palette + GRN drawer
-- `sidebar.tsx` — `Sidebar`: `open`, `onClose`, `user`, `onQuickReceive`, `onOpenSearch`; 2x3 module tile grid and split account switcher (DESIGN.md §5)
+- `sidebar.tsx` — `Sidebar`: `open`, `onClose`, `user`, `onQuickReceive`, `onOpenSearch`; 2x3 module tile grid, Quick Receive / Search / admin-only Bulk onboarding quick actions, and split account switcher (DESIGN.md §5)
 - `top-header.tsx` — `TopHeader`: `onOpenMenu`, `onOpenSearch`
 - `page-header.tsx` — `PageHeader`: `eyebrow`, `title`, `description`, `actions`
 - `module-placeholder.tsx` — `ModulePlaceholder`: `icon`, `title`, `description`
@@ -70,7 +87,9 @@ Both tables and drawers lock dismissal while a save is in flight (`closeDisabled
 - `quick-receive-drawer.tsx` — `QuickReceiveDrawer`: `open`, `onClose` (GRN form not wired)
 - `theme-toggle.tsx`, `workspace-switcher.tsx` — no props
 
-`src/lib/masters.ts` holds the enum labels/options, `formatInr` and `DD MMM YYYY` formatting used by all four masters screens. `src/lib/navigation.ts` owns the six module tiles.
+`src/lib/masters.ts` holds the enum labels/options, `formatInr` and `DD MMM YYYY` formatting used by every masters screen. `src/lib/onboarding.ts` + `src/lib/xlsx.ts` own the browser-only bulk-import pipeline. `src/lib/navigation.ts` owns the six module tiles.
+
+**Sprint 3 navigation:** `/onboarding` is reachable from the sidebar Quick Actions ("Bulk onboarding"); Buyers and Offers are live chips in the masters sub-nav.
 
 Reuse these before creating anything new.
 ## 3. Open Backend Requests
@@ -81,5 +100,8 @@ Log gaps here instead of editing backend files. Hand the row to the backend owne
 | :--- | :--- | :--- | :--- |
 | 2026-12-04 | `/masters/products` | `updateProduct` accepts core fields only, so an edit writes core → BOM → kit as three separate calls. A failure after the core update succeeds can leave the BOM or kit children stale. Needed: an atomic `update_product_with_links(...)` RPC/action that also takes optional `packaging_links` / `kit_components` (the create path already has `create_product_with_links`). | Open |
 | 2026-12-04 | `/masters/products` | Product writes are `requireAdmin` + RLS admin-only, but the Sprint 2 brief assumed `editor` could edit products. Confirm the intended write role: grant editors product writes, or keep the screen admin-only (current behaviour). | Open |
+| 2026-12-04 | `/onboarding` | No Server Action lists `batches` or `stock_movements` for a location, so "Recently initialized" is session-only. Needed: an admin/editor read action such as `listRecentBatches(locationId?)` returning product, batch number, expiry, MRP, quantity and timestamp for the last N opening balances. | Open |
+| 2026-12-04 | `/onboarding` | Bulk import actions process every row sequentially inside one request; the UI caps uploads at 500 rows and shows only an indeterminate progress bar. If larger sheets are needed, add chunked/background import with per-row status polling. | Open |
+| 2026-12-04 | `/masters/buyers`, `/masters/offers`, `src/modules/onboarding/*` | Buyers, offers and the bulk importers still return raw PostgREST/RPC `error.message` strings. The frontend sanitizes them with `formatMasterError`, but these actions should return safe, structured errors. | Open |
 | 2026-12-03 | `/masters/packaging` | `listPackagingMaterials()` has no aggregated `on_hand` balance, so the Reorder Alert Level column shows the configured threshold only. Needed: `on_hand` (summed per `packaging_material_id` across channels) to map Healthy `>= reorder_point` → `healthy`, below → `warning`, `0` → `critical`. | Open |
 | 2026-12-03 | `src/modules/masters/*` | `locations.ts`, `packaging.ts`, `suppliers.ts` and `auth.ts` still return raw PostgREST `error.message` strings (table/constraint/RLS text). The frontend now sanitizes them with `formatMasterError`, but the server actions should return safe, structured errors in the next backend sprint. | Open |

@@ -9,6 +9,7 @@ import {
   CloseIcon,
   MagnifierIcon,
   MapPointIcon,
+  UploadSquareIcon,
 } from "@solar-icons/react/linear";
 
 import { SignOutButton } from "@/components/auth/sign-out-button";
@@ -182,6 +183,18 @@ export function Sidebar({ open, onClose, user, onQuickReceive, onOpenSearch }: S
                   </kbd>
                 </button>
               </li>
+              {user.role === "admin" ? (
+                <li>
+                  <Link
+                    href="/onboarding"
+                    onClick={onClose}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-start text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-ink"
+                  >
+                    <UploadSquareIcon aria-hidden="true" size={16} className="shrink-0" />
+                    <span className="truncate">Bulk onboarding</span>
+                  </Link>
+                </li>
+              ) : null}
             </ul>
           </div>
         </div>

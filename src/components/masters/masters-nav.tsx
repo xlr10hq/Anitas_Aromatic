@@ -25,11 +25,8 @@ const ITEMS: readonly MastersNavItem[] = [
   { href: "/masters/suppliers", label: "Suppliers", icon: TruckIcon },
   { href: "/masters/packaging", label: "Packaging Materials", icon: TagHorizontalIcon },
   { href: "/masters/products", label: "Products", icon: BoxIcon },
-];
-
-const UPCOMING: readonly { label: string; icon: Icon }[] = [
-  { label: "Buyers", icon: UsersGroupRoundedIcon },
-  { label: "Offers", icon: TicketIcon },
+  { href: "/masters/buyers", label: "Buyers", icon: UsersGroupRoundedIcon },
+  { href: "/masters/offers", label: "Offers", icon: TicketIcon },
 ];
 
 /** Segmented sub-navigation for the masters directory. */
@@ -60,23 +57,6 @@ export function MastersNav() {
             <IconComponent aria-hidden="true" size={16} />
             {item.label}
           </Link>
-        );
-      })}
-
-      {UPCOMING.map((item) => {
-        const IconComponent = item.icon;
-
-        return (
-          <span
-            key={item.label}
-            aria-disabled="true"
-            title="Arrives in a later masters sprint"
-            className="inline-flex shrink-0 cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium text-muted"
-          >
-            <IconComponent aria-hidden="true" size={16} />
-            {item.label}
-            <span className="text-[10px] uppercase tracking-wider">Soon</span>
-          </span>
         );
       })}
     </nav>
