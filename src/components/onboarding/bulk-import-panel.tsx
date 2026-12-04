@@ -80,6 +80,17 @@ function displayCell(value: unknown): string {
   return String(value);
 }
 
+/**
+ * Per-row messages come back from the server actions and may contain raw
+ * PostgREST/Postgres text. Run them through the shared sanitizer; clean domain
+ * copy (validation, "not found", import status) is preserved by that helper.
+ */
+function sanitizeRowMessage(message: string): string {
+  const trimmed = message.trim();
+
+  return trimmed ? formatMasterError(trimmed, "This row could not be processed.") : "";
+}
+
 function runImporter(
   entity: ImportEntityId,
   rows: Array<Record<string, unknown>>,
@@ -298,7 +309,7 @@ export function BulkImportPanel() {
           return {
             ...row,
             status: serverRow.status,
-            message: serverRow.message,
+            message: sanitizeRowMessage(serverRow.message),
           };
         }),
       );
