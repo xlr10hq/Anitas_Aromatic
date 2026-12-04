@@ -12,7 +12,9 @@ Update this file before finishing every backend sprint.
 
 | # | Filename | Scope |
 | :--- | :--- | :--- |
-| **0008** | **`0008_sprint3_rls_and_opening_stock_rpc.sql`** | **Latest merged migration** — RLS for buyers/offers, `initialize_opening_stock()`, shared ledger helper, direct `opening_balance` guard |
+| **0010** | **`0010_sprint4_rls_and_procurement_rpcs.sql`** | **Latest merged migration** — RLS for purchase orders, packaging transfer RPC, PO create/replace/approve/send/cancel RPCs |
+| 0009 | `0009_sprint4_procurement_and_transfers.sql` | `po_type`/`po_status` enums, `po_number_seq`, `purchase_orders`, `purchase_order_items`, PO state machine + totals triggers |
+| 0008 | `0008_sprint3_rls_and_opening_stock_rpc.sql` | RLS for buyers/offers, `initialize_opening_stock()`, shared ledger helper, direct `opening_balance` guard |
 | 0007 | `0007_sprint3_buyers_offers_and_opening_stock.sql` | Buyers, offers, distributor consignment-location sync/cleanup |
 | 0006 | `0006_sprint2_rls_and_security_hardening.sql` | RLS for products/BOM/kits, ledger hardening, `create_product_with_links()` |
 | 0005 | `0005_sprint2_products_and_kits.sql` | Products, packaging BOM, kits, BOM replacement RPCs |
@@ -21,7 +23,7 @@ Update this file before finishing every backend sprint.
 | 0002 | `0002_sprint0_rls_and_ledger_rpc.sql` | Core RLS, `get_my_role()`, `exec_stock_movement()` |
 | 0001 | `0001_sprint0_core_schema.sql` | Enums, users, storage_locations, batches, ledger, balances |
 
-**Next migration number: `0009`** (backend track only; never edit an already-merged migration).
+**Next migration number: `0011`** (backend track only; never edit an already-merged migration).
 
 ---
 
@@ -39,6 +41,8 @@ Update this file before finishing every backend sprint.
 | `kit_packing_mode` | `pre_packed`, `pack_on_order` |
 | `buyer_type` | `distributor`, `wholesale_retailer`, `salon`, `d2c` |
 | `offer_type` | `buy_x_get_y`, `extra_discount` |
+| `po_type` | `finished_goods`, `packaging` |
+| `po_status` | `draft`, `approved`, `sent`, `partially_received`, `closed`, `cancelled` |
 
 TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in `src/types/database.ts`.
 
@@ -51,8 +55,8 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `users` | `id` (auth FK), `email`, `role`, `job_title`, `is_active` | `role` defaults to `viewer`; `handle_new_user()` forces `viewer` on sign-up. Last active admin cannot be demoted/deactivated/deleted. |
 | `storage_locations` | `name`, `location_type`, `city`, `address`, `is_active` | `created_at`, `updated_at` (`set_updated_at()` trigger). "Main Office" seeded. |
 | `suppliers` | `name`, `supplier_type`, `gstin`, `contact_*`, `phone`, `lead_time_days`, `linked_location_id` | **`linked_location_id` is owned by `sync_manufacturer_location()`** — auto-created for manufacturers, NULL for packaging suppliers; never send, change or clear it. Manufacturer → `packaging_supplier` downgrade is blocked. |
-| `packaging_materials` | `packaging_code` (unique), `name`, `category`, `unit_of_measure` (default `pcs`), `reorder_point`, `default_supplier_id` | `created_at`, `updated_at`. Delete blocked once stock history exists — deactivate instead. |
-| `products` | `sku_code` (unique), `rupyz_product_id`, `name`, `product_type`, `is_sold_separately`, `kit_packing_mode`, `default_mrp`, `reorder_point`, `default_manufacturer_id` | `kit_packing_mode` required for `combo_kit`, forbidden otherwise; `kit_only_item` always `is_sold_separately = false`; manufacturer FK validated by trigger. `rupyz_product_id` reserved for Phase 2. Delete blocked once stock history exists. |
+| `packaging_materials` | `packaging_code` (unique), `name`, `category`, `unit_of_measure` (default `pcs`), `reorder_point`, `default_supplier_id` | `created_at`, `updated_at`. Delete blocked once stock history exists **or while referenced by any `purchase_order_items` row** — deactivate instead. |
+| `products` | `sku_code` (unique), `rupyz_product_id`, `name`, `product_type`, `is_sold_separately`, `kit_packing_mode`, `default_mrp`, `reorder_point`, `default_manufacturer_id` | `kit_packing_mode` required for `combo_kit`, forbidden otherwise; `kit_only_item` always `is_sold_separately = false`; manufacturer FK validated by trigger. `rupyz_product_id` reserved for Phase 2. Delete blocked once stock history exists **or while referenced by any `purchase_order_items` row** — deactivate instead. |
 | `product_packaging_links` | `product_id`, `packaging_material_id`, `qty_per_unit` | Unique per (product, material); `qty_per_unit > 0`. Write via `replace_product_packaging_links()`. |
 | `kit_components` | `kit_product_id`, `component_product_id`, `qty_per_kit` | Kit must be `combo_kit`; children must be `single_product` / `kit_only_item` (no nesting); no self-reference. Write via `replace_kit_components()`. |
 | `buyers` | `company_name`, `buyer_type`, `gstin`, `base_discount_pct`, `payment_terms`, `area_beat`, `city`, `state`, `contact_person`, `phone`, `email`, `linked_location_id`, `last_order_date`, `next_reorder_due_date`, `is_active` | **`linked_location_id` is owned by `sync_distributor_location()`** — auto-created for distributors, NULL otherwise; never send, change or clear it. Distributor → other type downgrade is blocked. D2C buyers must keep `next_reorder_due_date` NULL. Deleting a distributor is blocked while its consignment location has stock; a stock-free delete also deletes the location via `cleanup_deleted_distributor_location()`. |
@@ -60,6 +64,8 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `batches` | `product_id`, `batch_number`, `mfg_date`, `expiry_date`, `batch_mrp`, `cost_price` | Unique per (product, batch); `expiry_date >= mfg_date`. |
 | `stock_movements` | `item_type`, `item_id`, `batch_id`, `location_id`, `movement_type`, `quantity_change`, `reference_id`, `notes`, `created_by` | **Append-only.** No UPDATE/DELETE/TRUNCATE for any role (policies, grants and trigger). |
 | `stock_balances` | `item_type`, `item_id`, `batch_id`, `location_id`, `on_hand`, `reserved`, `available` | **`available` is generated** (`on_hand - reserved`). `on_hand` / `reserved` change **only** through `exec_stock_movement()`; direct writes are revoked. |
+| `purchase_orders` | `po_number` (unique), `po_type`, `supplier_id`, `delivery_location_id`, `status`, `order_date`, `expected_delivery_date`, `notes`, `subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`, `created_by`, `approved_by`, `approved_at`, `sent_at`, `cancelled_by`, `cancelled_at`, `cancellation_reason` | `po_number` defaults to `generate_po_number()` (`PO-YYYY-NNNN` from `po_number_seq`, never `max()+1`) and is **immutable**. `created_by` is immutable. Totals must be `0` on insert and are **only** written by `recalculate_purchase_order_totals()` while the PO is a draft. `draft -> approved` is admin-only and needs ≥1 line (Gate 1). Header fields (including `notes`) freeze once the PO leaves `draft`. `closed` / `cancelled` are terminal; only drafts may be hard-deleted. Supplier/location compatibility: `finished_goods` → `manufacturer` supplier + `main_office` destination; `packaging` → `packaging_supplier` + `main_office` or `manufacturer` destination. |
+| `purchase_order_items` | `purchase_order_id`, `item_type`, `item_id`, `ordered_qty`, `received_qty`, `unit_price`, `gst_pct` (default 18), `hsn_code` | `line_subtotal` / `line_tax` / `line_total` are **generated** stored columns — never write them. Unique per (PO, item_type, item_id). Lines lock their parent `for update`; insert/delete is draft-only, and after release **only `received_qty`** may change (GRN receiving, Sprint 5). `item_type` must match the parent `po_type` (`finished_goods` → `product`, `packaging` → `packaging`). |
 
 ---
 
@@ -81,6 +87,8 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `batches` | Full CRUD | SELECT + INSERT (no UPDATE) | SELECT |
 | `stock_movements` | SELECT only | SELECT only | No access |
 | `stock_balances` | SELECT only | SELECT only | SELECT only |
+| `purchase_orders` | Full CRUD | SELECT only | **No access** |
+| `purchase_order_items` | Full CRUD | SELECT only | **No access** |
 
 RLS is the source of truth. Server actions add friendly pre-checks but never widen these rules.
 
@@ -97,7 +105,7 @@ type ActionResult<T> = { data: T | null; error: string | null };
 List items (`src/modules/masters/types.ts`):
 
 - `SupplierListItem` — `id, name, supplier_type, gstin, contact_name, contact_email, phone, lead_time_days, linked_location_id, linked_location_name, is_active, created_at, updated_at`
-- `PackagingMaterialListItem` — `id, packaging_code, name, category, unit_of_measure, reorder_point, default_supplier_id, default_supplier_name, is_active, created_at, updated_at`
+- `PackagingMaterialListItem` — `id, packaging_code, name, category, unit_of_measure, reorder_point, default_supplier_id, default_supplier_name, on_hand, is_active, created_at, updated_at` (`on_hand` is the live `stock_balances.on_hand` summed across every location, `0` when no balance row exists; readable by admin, editor and viewer)
 - `ProductListItem` — `id, sku_code, rupyz_product_id, name, product_type, is_sold_separately, kit_packing_mode, default_mrp, reorder_point, default_manufacturer_id, default_manufacturer_name, is_active, created_at, updated_at`
 - `ProductDetail` — `ProductListItem & { packaging_links: ProductPackagingLinkItem[]; kit_components: ProductKitComponentItem[] }`
 - `BuyerListItem` — `id, rupyz_customer_id, company_name, buyer_type, gstin, base_discount_pct, payment_terms, area_beat, city, state, contact_person, phone, email, linked_location_id, linked_location_name, last_order_date, next_reorder_due_date, is_active, created_at, updated_at`
@@ -200,6 +208,26 @@ requireAdmin(client: MastersClient): Promise<string | null>  // null = allowed
 
 Called at the start of every masters write; RPC `get_my_role()` must return `admin`.
 
+### `src/modules/shared/errors.ts` (internal helper, not a Server Action)
+
+```ts
+type SafeErrorLike = { message?: string | null; code?: string | null; details?: string | null; hint?: string | null }
+
+toSafeActionError(error: unknown, fallback: string): string
+```
+
+Every masters + procurement action now funnels PostgREST / Postgres failures through this helper. It maps SQLSTATE `23505` (duplicate), `23503` (still referenced), `42501` (permission denied), `22023` / `22P02` / `23514` / `23502` (invalid input), `P0001` (domain exception) and the common PostgREST codes to short user-facing copy, passes genuinely domain-authored `P0001` / `22023` messages through (trimmed, ≤300 chars, unless they look like a raw Postgres diagnostic), and otherwise returns the caller's `fallback`. Raw table names, constraint names, `public.*` identifiers and RLS policy text are never returned. The intentional messages listed in §7 are preserved because the actions map them first or because they are raised with `P0001` / `22023`.
+
+### `src/modules/shared/pagination.ts` (internal helper, not a Server Action)
+
+```ts
+POSTGREST_PAGE_SIZE = 1000
+fetchAllPages<T>(queryFactory: () => PageableQuery<T>, pageSize?: number): Promise<{ data: T[]; error: PostgrestError | null }>
+```
+
+PostgREST silently truncates a single response at 1,000 rows, so every aggregation read (packaging `on_hand`, PO line loading, factory/Main Office balances, open incoming POs, transfer history legs) pages with `.range(offset, offset + 999)` and a deterministic `.order()` tie-breaker until a short page is returned. Errors are propagated, never converted into fake zero stock.
+
+
 ### `src/modules/onboarding/bulk-import.ts`
 
 ```ts
@@ -226,6 +254,85 @@ Row shapes:
 
 All importers are admin-only, write nothing in dry-run mode, trim strings/BOM while preserving EAN variant suffixes such as `8906127050060(1)`, resolve foreign keys by `default_supplier_name`, `default_manufacturer_name`, `location_name`, `sku_code` and `packaging_code`, skip duplicates per row (including duplicates earlier in the same uploaded array), and mark opening-stock RPC `23505` errors as `status: 'duplicate'`. Opening-stock validation also checks active products/materials, pack-on-order kits, expiry/MRP conflicts against existing and earlier-in-sheet batches, uses the `stock_movements` ledger (`movement_type = 'opening_balance'`) for duplicate detection instead of `on_hand > 0`, and inherits a known batch MRP when `batch_mrp` is omitted (including when `default_mrp = 0`).
 
+### `src/modules/procurement/` (Sprint 4)
+
+Payload types live in `src/modules/procurement/types.ts` (import them from the frontend without pulling server code):
+
+- `ActionResult<T>` — `{ data: T | null; error: string | null }`
+- `PurchaseOrderListItem` — `id, po_number, po_type, status, supplier_id, supplier_name, delivery_location_id, delivery_location_name, order_date, expected_delivery_date, notes, subtotal_amount, tax_amount, round_off_amount, total_amount, item_count, ordered_qty_total, received_qty_total, approved_at, sent_at, created_at, updated_at`
+- `PurchaseOrderLineItem` — `id, item_type, item_id, item_code, item_name, unit_of_measure, hsn_code, ordered_qty, received_qty, unit_price, gst_pct, line_subtotal, line_tax, line_total`
+- `PurchaseOrderDetail` — `PurchaseOrderListItem & { created_by, created_by_name, approved_by, approved_by_name, cancelled_by, cancelled_at, cancellation_reason, items: PurchaseOrderLineItem[] }`
+- `PurchaseOrderPrintData` — `{ id, po_number, po_type, status, order_date, expected_delivery_date, notes, supplier: { id, name, gstin, contact_name, contact_email, phone, lead_time_days }, delivery_location: { id, name, city, address }, items: PurchaseOrderPrintLine[], subtotal_amount, tax_amount, round_off_amount, total_amount, approved_by_name, approved_at, sent_at, generated_at }`
+- `PurchaseOrderPrintLine` — `line_number, item_type, item_id, item_code, item_name, hsn_code, unit_of_measure, ordered_qty, unit_price, gst_pct, line_subtotal, line_tax, line_total`
+- `PackagingTransferResult` — `{ transfer_id, out_movement_id, in_movement_id }`
+- `FactoryPackagingBalanceGroup` — `{ location_id, location_name, supplier_id, supplier_name, items: FactoryPackagingBalanceItem[] }` (`supplier_*` are `null` for viewers)
+- `FactoryPackagingBalanceItem` — `packaging_material_id, packaging_code, name, category, unit_of_measure, reorder_point, on_hand, reserved, available`
+- `PackagingTransferHistoryItem` — `transfer_id, packaging_material_id, packaging_code, item_name, quantity, from_location_id, from_location_name, to_location_id, to_location_name, notes, transferred_by, transferred_by_name, created_at`
+- `FactoryPackagingSufficiency` — `{ supplier_id, supplier_name, factory_location_id, factory_location_name, lines: FactoryPackagingSufficiencyLine[], has_shortage }`
+- `FactoryPackagingSufficiencyLine` — `packaging_material_id, packaging_code, name, required_qty, factory_available_qty, main_office_available_qty, shortage_qty, sufficient`
+- `ReorderQueueItem` — `item_type, item_id, code, name, unit_of_measure, location_id, location_name, on_hand, reserved, available_qty, incoming_po_qty, reorder_point, suggested_order_qty, default_supplier_id, default_supplier_name`
+
+`src/modules/procurement/transfers.ts`
+
+```ts
+transferPackagingToFactory(input: PackagingTransferInput): Promise<ActionResult<PackagingTransferResult>>            // admin, editor
+listFactoryPackagingBalances(filter?: FactoryPackagingBalancesFilter): Promise<ActionResult<FactoryPackagingBalanceGroup[]>> // admin, editor, viewer
+listPackagingTransferHistory(filter?: PackagingTransferHistoryFilter): Promise<ActionResult<PackagingTransferHistoryItem[]>> // admin, editor
+```
+
+`src/modules/procurement/purchase-orders.ts`
+
+```ts
+listPurchaseOrders(filter?: PurchaseOrderFilter): Promise<ActionResult<PurchaseOrderListItem[]>>       // admin, editor
+getPurchaseOrderDetail(poId: string): Promise<ActionResult<PurchaseOrderDetail>>                       // admin, editor
+getPurchaseOrderPrintData(poId: string): Promise<ActionResult<PurchaseOrderPrintData>>                 // admin, editor
+createPurchaseOrder(input: CreatePurchaseOrderInput): Promise<ActionResult<PurchaseOrderDetail>>       // admin
+updateDraftPurchaseOrder(poId: string, input: UpdateDraftPurchaseOrderInput): Promise<ActionResult<PurchaseOrderDetail>> // admin
+replaceDraftPurchaseOrderItems(poId: string, items: PurchaseOrderItemInput[]): Promise<ActionResult<PurchaseOrderDetail>> // admin
+approvePurchaseOrder(poId: string): Promise<ActionResult<PurchaseOrderDetail>>                         // admin — Gate 1
+markPurchaseOrderSent(poId: string): Promise<ActionResult<PurchaseOrderDetail>>                        // admin
+cancelPurchaseOrder(poId: string, reason: string): Promise<ActionResult<PurchaseOrderDetail>>          // admin
+deleteDraftPurchaseOrder(poId: string): Promise<ActionResult<{ id: string }>>                          // admin
+checkFactoryPackagingSufficiency(input: FactoryPackagingSufficiencyInput): Promise<ActionResult<FactoryPackagingSufficiency>> // admin, editor
+```
+
+`src/modules/procurement/reorder-queue.ts`
+
+```ts
+getReorderQueue(filter?: ReorderQueueFilter): Promise<ActionResult<ReorderQueueItem[]>>                // admin, editor
+```
+
+`src/modules/procurement/schemas.ts` (Zod, all `.strict()` where applicable):
+
+```ts
+isValidCalendarDate(value: string): boolean                 // rejects 2025-02-30
+isoDateSchema                                               // real calendar date, YYYY-MM-DD
+optionalIsoDateSchema                                       // same, nullable + optional
+hasAtMostTwoDecimals(value: number): boolean
+moneySchema                                                 // 0 – 99,999,999.99, max 2 decimals
+gstPctSchema                                                // 0 – 100, max 2 decimals
+sanitizeSearch(value: string): string
+purchaseOrderItemInputSchema                                // { item_id: uuid; ordered_qty: int > 0; unit_price: money; gst_pct?: 0–100 (default 18); hsn_code?: string|null (≤20) }
+createPurchaseOrderSchema                                   // { po_type; supplier_id; delivery_location_id; order_date; expected_delivery_date?: date|null; notes?: string|null (≤2000); items: ≥1, unique item_id, expected_delivery_date >= order_date }
+updateDraftPurchaseOrderSchema                              // partial: { order_date?; expected_delivery_date?; delivery_location_id?; notes? }
+purchaseOrderFilterSchema                                   // { status?; po_type?; supplier_id?; delivery_location_id?; search? (≤200); limit?: 1–500 }
+packagingTransferSchema                                     // { packaging_material_id; from_location_id; to_location_id; quantity: int > 0; notes? } — from ≠ to
+packagingTransferHistoryFilterSchema                        // { packaging_material_id?; location_id?; limit? }
+factoryPackagingBalancesFilterSchema                        // { supplier_id?; category?; search?; only_in_stock?; limit? }
+factoryPackagingSufficiencyInputSchema                      // { supplier_id, items: [{ product_id, ordered_qty }] } | { purchase_order_id }
+reorderQueueFilterSchema                                    // { item_type?; search?; limit? }
+formatZodError(error: ZodError): string
+```
+
+Types exported by the schemas file: `PurchaseOrderItemInput`, `PurchaseOrderItemsInput`, `CreatePurchaseOrderInput`, `UpdateDraftPurchaseOrderInput`, `PurchaseOrderFilter`, `PackagingTransferInput`, `PackagingTransferHistoryFilter`, `FactoryPackagingBalancesFilter`, `FactoryPackagingSufficiencyInput`, `ReorderQueueFilter`.
+
+Behaviour notes:
+
+- `purchase_orders` / `purchase_order_items` are **admin-write, editor-read, viewer-none**. Every write action also pre-checks the role and returns `"Admin access required."` or `"Admin or editor access required."`.
+- `getPurchaseOrderPrintData()` returns pure data — PO PDF rendering happens **client-side only** (no PDF library on the Worker).
+- `getReorderQueue()` starts from active products / packaging materials with `reorder_point > 0`, counts only **Main Office-delivered** POs in `approved`, `sent` or `partially_received` towards `incoming_po_qty = sum(max(0, ordered_qty - received_qty))` (factory-delivered packaging POs never relieve a Main Office shortage), ignores drafts/cancelled, and returns `suggested_order_qty = max(0, reorder_point - (available_qty + incoming_po_qty))`. All aggregation reads page past the PostgREST 1,000-row cap.
+- `checkFactoryPackagingSufficiency()` expands each product through `product_packaging_links`, sums shared materials across the whole PO, compares against the manufacturer's factory `available` (`on_hand - reserved`), also reports Main Office availability, and sets `shortage_qty = max(0, required_qty - factory_available_qty)`.
+
 ---
 
 ## 6. Postgres RPCs
@@ -239,8 +346,18 @@ All importers are admin-only, write nothing in dry-run mode, trim strings/BOM wh
 | `create_product_with_links` | `(p_sku_code, p_name, p_default_mrp, p_product_type?, p_is_sold_separately?, p_kit_packing_mode?, p_reorder_point?, p_default_manufacturer_id?, p_rupyz_product_id?, p_is_active?, p_packaging_links jsonb?, p_kit_components jsonb?)` → `products` | `admin` | Atomic product + BOM + kit children. |
 | `replace_product_packaging_links` | `(p_product_id uuid, p_links jsonb)` → `integer` | `admin` | Atomic BOM replace; admin-only error otherwise. |
 | `replace_kit_components` | `(p_kit_product_id uuid, p_components jsonb)` → `integer` | `admin` | Atomic kit replace; rejects nested kits. |
+| `transfer_packaging_to_factory` | `(p_packaging_material_id uuid, p_from_location_id uuid, p_to_location_id uuid, p_quantity int, p_notes text?)` → table `(transfer_id, out_movement_id, in_movement_id)` | `admin`, `editor` | Atomic Main Office → factory packaging transfer. Advisory-locks both `(item, location)` slots in deterministic UUID order, then posts `transfer_out` (`-quantity`) and `transfer_in` (`+quantity`) through `_exec_stock_movement_returning_id` — both legs share one `transfer_id`. Rejects `viewer` with `42501`, zero/negative quantity, identical locations, inactive material/locations, a non-`main_office` source and a non-`manufacturer` destination (`22023`), and insufficient stock (`P0001`). |
+| `create_purchase_order_with_items` | `(p_po_type po_type, p_supplier_id uuid, p_delivery_location_id uuid, p_order_date date, p_expected_delivery_date date, p_notes text, p_items jsonb)` → table `(purchase_order_id, po_number)` | `admin` | Validates a non-empty JSON array with unique `item_id`s, positive integer `ordered_qty`, `unit_price` ≥ 0 with ≤2 decimals and `gst_pct` 0–100 (default 18), then inserts the draft header plus every line atomically. `item_type` is derived from `po_type`. |
+| `replace_purchase_order_items` | `(p_po_id uuid, p_items jsonb)` → table `(subtotal_amount, tax_amount, round_off_amount, total_amount)` | `admin` | Locks the PO `for update`, requires `status = 'draft'`, replaces every line atomically and returns the recomputed totals. |
+| `approve_purchase_order` | `(p_po_id uuid)` → `purchase_orders` | `admin` | **Manual Safety Gate #1.** Locks the PO, requires `draft` + ≥1 line, re-verifies supplier and delivery location are active, then sets `status = 'approved'`, `approved_by = auth.uid()`, `approved_at = now()`. |
+| `mark_purchase_order_sent` | `(p_po_id uuid)` → `purchase_orders` | `admin` | Locks the PO, requires `approved`, sets `status = 'sent'` and `sent_at = now()`. |
+| `cancel_purchase_order` | `(p_po_id uuid, p_reason text)` → `purchase_orders` | `admin` | Locks the PO, requires a non-empty trimmed reason and `status in ('draft','approved','sent')` with **zero** received quantity across all lines, then stamps `cancelled_by` / `cancelled_at` / `cancellation_reason`. |
 
-Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `set_updated_at`.
+Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `products_prevent_delete_referenced_by_po`, `packaging_materials_prevent_delete_referenced_by_po`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `purchase_orders_validate`, `purchase_orders_validate_delete`, `purchase_order_items_validate`, `purchase_order_items_recalculate_totals`, `set_updated_at`.
+
+PO state machine: `draft → approved | cancelled`, `approved → sent | cancelled`, `sent → partially_received | closed | cancelled`, `partially_received → closed`; `closed` and `cancelled` are terminal. Cancelling after release requires every line to have `received_qty = 0`. `po_number` and `created_by` are immutable, and `po_type` / `supplier_id` / `delivery_location_id` / `order_date` / `expected_delivery_date` / `notes` freeze once the PO leaves `draft`.
+
+Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are **system-owned**: they must be `0` on insert and may only change while the PO is a draft, written by `recalculate_purchase_order_totals()` (which fires on `purchase_order_items` insert/delete or an update of `ordered_qty` / `unit_price` / `gst_pct`). Direct PostgREST/SQL writes are rejected with `22023`, and `purchase_order_items.purchase_order_id` can never be changed after insert. A PO line also takes a `FOR KEY SHARE` lock on its product/packaging master row, so a catalog delete cannot race past the PO-reference guard.
 
 ---
 
@@ -253,11 +370,12 @@ Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufactu
 - RLS decides access. Hiding admin-only buttons is UX only — the database still rejects the call.
 
 **Common error messages surfaced by actions**
-- `"Admin access required."` — non-admin called a masters write.
-- `"Could not verify your role: <message>"` — `get_my_role()` RPC failed.
+- `"Admin access required."` — non-admin called a masters write or an admin-only procurement action.
+- `"Admin or editor access required."` — viewer (or inactive staff) called a read/transfer action.
+- `"Could not verify your role."` — `get_my_role()` RPC failed (the raw message is never surfaced).
 - Zod: `"<field>: <message>; <field>: <message>"` via `formatZodError`.
-- `"Invalid supplier id."` / `"Invalid product id."` / `"Invalid packaging material id."` / `"Invalid storage location id."`
-- `"Supplier not found."` / `"Product not found."` / `"Packaging material not found."` / `"Storage location not found."`
+- `"Invalid supplier id."` / `"Invalid product id."` / `"Invalid packaging material id."` / `"Invalid storage location id."` / `"Invalid purchase order id."`
+- `"Supplier not found."` / `"Product not found."` / `"Packaging material not found."` / `"Storage location not found."` / `"Purchase order not found."`
 - `"The linked factory location is managed automatically and cannot be set or changed."`
 - `"This supplier owns a factory location and cannot be changed to a packaging supplier."`
 - `"Default manufacturer must be a manufacturer supplier."`
@@ -273,12 +391,17 @@ Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufactu
 - `"Invalid offer configuration for the selected offer type."`
 - `"valid_to must be on or after valid_from."`
 - `"Opening balance movements must be created via initialize_opening_stock()"`.
+- Procurement domain errors pass through verbatim: `"Only draft purchase orders can be edited"`, `"Only draft purchase orders can be approved (current status: …)"`, `"Cannot approve a purchase order with no line items"`, `"A cancellation reason is required"`, `"Cannot cancel purchase order … because stock has already been received"`, `"Finished-goods purchase orders require a manufacturer supplier"`, `"Packaging purchase orders require a packaging supplier"`, `"Packaging transfers must start at the main office"`, `"Packaging transfers must end at a manufacturer factory location"`, `"Cannot change po_type while line items of the other item type exist"`, `"purchase_order_id cannot be changed on a purchase order line item"`, `"Purchase order totals are calculated by the system and cannot be set directly"`, `"Purchase order totals can only change while the order is a draft"`, `"Cannot delete product because it is referenced by a purchase order. Deactivate it instead."`, `"Cannot delete packaging material because it is referenced by a purchase order. Deactivate it instead."`.
+- Anything else (duplicate key, FK in use, RLS denial, CHECK failure) is replaced by `toSafeActionError()` with one of: `"A record with these details already exists."`, `"This record is still referenced by other data and cannot be changed."`, `"You do not have permission to perform this action."`, `"Some of the submitted values are invalid."`, `"A required field is missing."`, or the action's own fallback. Raw constraint/table/policy names are never returned.
 
 **Behaviour the UI must respect**
 - Never send `linked_location_id`; re-read the created supplier to display the auto-created warehouse (`linked_location_name`).
-- Viewers cannot read `suppliers`, so supplier names may legitimately be `null` in packaging/product lists.
+- Viewers cannot read `suppliers`, so supplier names may legitimately be `null` in packaging/product lists and in `listFactoryPackagingBalances()` (`supplier_id` / `supplier_name` are `null` there).
 - Deactivate (`is_active = false`) instead of deleting masters that already have stock history.
 - Never send `linked_location_id` for buyers; distributors auto-create a consignment location. Deactivating a distributor deactivates that location, and deleting a stock-free distributor removes it. D2C buyers never have a reorder due date.
 - Opening stock must go through `initialize_opening_stock()`; direct `exec_stock_movement(..., 'opening_balance', ...)` is rejected for every role.
 - Bulk imports: parse `.xlsx`/`.csv` client-side, send validated JSON rows, run with `dryRun: true` first, and render the per-row `{ rowNumber, status, message }` results. Do not attempt to parse files on the Worker.
+- Purchase orders: create/edit only while `draft`; approving (Gate 1) and releasing are admin-only; the PDF is rendered client-side from `getPurchaseOrderPrintData()`. Never send `po_number`, `status`, `created_by`, `approved_by/at`, `sent_at`, `cancelled_*` or any `*_amount` — the database owns them.
+- `purchase_order_items` line totals are generated; send only `item_id`, `ordered_qty`, `unit_price`, `gst_pct`, `hsn_code`. After release only `received_qty` changes (Sprint 5 GRN).
+- Packaging transfers always run Main Office → manufacturer factory through `transferPackagingToFactory()`; pair the two ledger legs by the returned `transfer_id`.
 - Treat `{ data, error }` as mutually exclusive: render `error` as-is, otherwise use `data`.

@@ -1,6 +1,10 @@
 "use server";
 
+import type { PostgrestError } from "@supabase/supabase-js";
+
 import { createClient } from "@/lib/supabase/server";
+import { toSafeActionError } from "@/modules/shared/errors";
+import { fetchAllPages } from "@/modules/shared/pagination";
 import { uuidSchema } from "@/types/database";
 
 import { requireAdmin, type MastersClient } from "./auth";
@@ -38,7 +42,10 @@ type PackagingQueryRow = {
   default_supplier: { id: string; name: string } | null;
 };
 
-function toPackagingMaterialListItem(row: PackagingQueryRow): PackagingMaterialListItem {
+function toPackagingMaterialListItem(
+  row: PackagingQueryRow,
+  onHand: number,
+): PackagingMaterialListItem {
   return {
     id: row.id,
     packaging_code: row.packaging_code,
@@ -48,10 +55,50 @@ function toPackagingMaterialListItem(row: PackagingQueryRow): PackagingMaterialL
     reorder_point: row.reorder_point,
     default_supplier_id: row.default_supplier_id,
     default_supplier_name: row.default_supplier?.name ?? null,
+    on_hand: onHand,
     is_active: row.is_active,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
+}
+
+/**
+ * Sums `stock_balances.on_hand` for packaging across every location.
+ *
+ * `stock_balances` is readable by admin, editor and viewer, so this works for
+ * every role. Materials without a balance row simply report `0`. The query is
+ * paged past the PostgREST 1,000-row cap, and any failure is returned instead
+ * of silently reporting zero stock.
+ */
+async function sumPackagingOnHand(
+  supabase: MastersClient,
+  materialIds: string[],
+): Promise<{ data: Map<string, number>; error: PostgrestError | null }> {
+  const totals = new Map<string, number>();
+
+  if (materialIds.length === 0) {
+    return { data: totals, error: null };
+  }
+
+  const { data, error } = await fetchAllPages<{ item_id: string; on_hand: number }>(() =>
+    supabase
+      .from("stock_balances")
+      .select("item_id,on_hand")
+      .eq("item_type", "packaging")
+      .in("item_id", materialIds)
+      .order("id", { ascending: true }),
+  );
+
+  if (error) {
+    return { data: totals, error };
+  }
+
+  for (const row of data) {
+    const current = totals.get(row.item_id) ?? 0;
+    totals.set(row.item_id, current + (row.on_hand ?? 0));
+  }
+
+  return { data: totals, error: null };
 }
 
 /** Commas/parentheses would break PostgREST's `or=()` filter syntax. */
@@ -70,14 +117,26 @@ async function fetchPackagingMaterialById(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load the packaging material.") };
   }
 
   if (!data) {
     return { data: null, error: "Packaging material not found." };
   }
 
-  return { data: toPackagingMaterialListItem(data), error: null };
+  const onHandResult = await sumPackagingOnHand(supabase, [data.id]);
+
+  if (onHandResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(onHandResult.error, "Could not load packaging stock balances."),
+    };
+  }
+
+  return {
+    data: toPackagingMaterialListItem(data, onHandResult.data.get(data.id) ?? 0),
+    error: null,
+  };
 }
 
 export async function listPackagingMaterials(
@@ -119,10 +178,28 @@ export async function listPackagingMaterials(
   const { data, error } = await query;
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load packaging materials.") };
   }
 
-  return { data: (data ?? []).map(toPackagingMaterialListItem), error: null };
+  const materials = data ?? [];
+  const onHandResult = await sumPackagingOnHand(
+    supabase,
+    materials.map((row) => row.id),
+  );
+
+  if (onHandResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(onHandResult.error, "Could not load packaging stock balances."),
+    };
+  }
+
+  return {
+    data: materials.map((row) =>
+      toPackagingMaterialListItem(row, onHandResult.data.get(row.id) ?? 0),
+    ),
+    error: null,
+  };
 }
 
 export async function createPackagingMaterial(
@@ -146,7 +223,12 @@ export async function createPackagingMaterial(
     .single();
 
   if (error || !created) {
-    return { data: null, error: error?.message ?? "Could not create packaging material." };
+    return {
+      data: null,
+      error: error
+        ? toSafeActionError(error, "Could not create packaging material.")
+        : "Could not create packaging material.",
+    };
   }
 
   return fetchPackagingMaterialById(supabase, created.id);
@@ -180,7 +262,7 @@ export async function updatePackagingMaterial(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not update packaging material.") };
   }
 
   if (!updated) {

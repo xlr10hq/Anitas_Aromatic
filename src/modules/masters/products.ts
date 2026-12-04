@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { toSafeActionError, type SafeErrorLike } from "@/modules/shared/errors";
 import {
   uuidSchema,
   type PackagingCategory,
@@ -127,7 +128,7 @@ function sanitizeSearch(value: string): string {
   return value.replace(/[(),]/g, " ").trim();
 }
 
-function mapProductWriteError(message: string): string {
+function mapProductWriteError(message: string): string | null {
   if (message.includes("must reference a manufacturer supplier")) {
     return "Default manufacturer must be a manufacturer supplier.";
   }
@@ -140,7 +141,15 @@ function mapProductWriteError(message: string): string {
     return "Kit-only items cannot be sold separately.";
   }
 
-  return message;
+  return null;
+}
+
+function productWriteError(error: SafeErrorLike, fallback: string): string {
+  const mapped = mapProductWriteError(
+    typeof error.message === "string" ? error.message : "",
+  );
+
+  return mapped ?? toSafeActionError(error, fallback);
 }
 
 async function fetchProductDetail(
@@ -154,7 +163,7 @@ async function fetchProductDetail(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load the product.") };
   }
 
   if (!product) {
@@ -168,7 +177,10 @@ async function fetchProductDetail(
     .order("created_at", { ascending: true });
 
   if (linksError) {
-    return { data: null, error: linksError.message };
+    return {
+      data: null,
+      error: toSafeActionError(linksError, "Could not load the product packaging links."),
+    };
   }
 
   const { data: components, error: componentsError } = await supabase
@@ -178,7 +190,10 @@ async function fetchProductDetail(
     .order("created_at", { ascending: true });
 
   if (componentsError) {
-    return { data: null, error: componentsError.message };
+    return {
+      data: null,
+      error: toSafeActionError(componentsError, "Could not load the kit components."),
+    };
   }
 
   return {
@@ -230,7 +245,7 @@ export async function listProducts(
   const { data, error } = await query;
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load products.") };
   }
 
   return { data: (data ?? []).map(toProductListItem), error: null };
@@ -294,7 +309,9 @@ export async function createProduct(
   if (error || !created) {
     return {
       data: null,
-      error: error ? mapProductWriteError(error.message) : "Could not create product.",
+      error: error
+        ? productWriteError(error, "Could not create product.")
+        : "Could not create product.",
     };
   }
 
@@ -359,7 +376,7 @@ export async function updateProduct(
       return { data: null, error: "Combo kits require a kit packing mode." };
     }
 
-    return { data: null, error: mapProductWriteError(error.message) };
+    return { data: null, error: productWriteError(error, "Could not update product.") };
   }
 
   if (!updated) {
@@ -406,7 +423,10 @@ export async function replaceProductPackagingLinks(
   });
 
   if (error) {
-    return { data: null, error: mapProductWriteError(error.message) };
+    return {
+      data: null,
+      error: productWriteError(error, "Could not replace the product packaging links."),
+    };
   }
 
   return fetchProductDetail(supabase, idParsed.data);
@@ -438,7 +458,10 @@ export async function replaceKitComponents(
   });
 
   if (error) {
-    return { data: null, error: mapProductWriteError(error.message) };
+    return {
+      data: null,
+      error: productWriteError(error, "Could not replace the kit components."),
+    };
   }
 
   return fetchProductDetail(supabase, idParsed.data);

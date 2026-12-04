@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { toSafeActionError, type SafeErrorLike } from "@/modules/shared/errors";
 import { uuidSchema } from "@/types/database";
 
 import { requireAdmin, type MastersClient } from "./auth";
@@ -55,10 +56,10 @@ function toSupplierListItem(row: SupplierQueryRow): SupplierListItem {
 
 /**
  * The supplier trigger owns `linked_location_id` and the manufacturer ->
- * packaging_supplier rule. Translate its exceptions into UI-friendly copy,
- * while passing every other Postgres message through unchanged.
+ * packaging_supplier rule. Translate its exceptions into UI-friendly copy;
+ * every other failure goes through `toSafeActionError()`.
  */
-function mapSupplierWriteError(message: string): string {
+function mapSupplierWriteError(message: string): string | null {
   if (message.includes("Cannot change a manufacturer to a packaging_supplier")) {
     return "This supplier owns a factory location and cannot be changed to a packaging supplier.";
   }
@@ -67,7 +68,15 @@ function mapSupplierWriteError(message: string): string {
     return "The linked factory location is managed automatically and cannot be set or changed.";
   }
 
-  return message;
+  return null;
+}
+
+function supplierWriteError(error: SafeErrorLike, fallback: string): string {
+  const mapped = mapSupplierWriteError(
+    typeof error.message === "string" ? error.message : "",
+  );
+
+  return mapped ?? toSafeActionError(error, fallback);
 }
 
 async function fetchSupplierById(
@@ -81,7 +90,7 @@ async function fetchSupplierById(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load the supplier.") };
   }
 
   if (!data) {
@@ -122,7 +131,7 @@ export async function listSuppliers(
   const { data, error } = await query;
 
   if (error) {
-    return { data: null, error: error.message };
+    return { data: null, error: toSafeActionError(error, "Could not load suppliers.") };
   }
 
   return { data: (data ?? []).map(toSupplierListItem), error: null };
@@ -151,7 +160,9 @@ export async function createSupplier(
   if (error || !created) {
     return {
       data: null,
-      error: error ? mapSupplierWriteError(error.message) : "Could not create supplier.",
+      error: error
+        ? supplierWriteError(error, "Could not create supplier.")
+        : "Could not create supplier.",
     };
   }
 
@@ -187,7 +198,7 @@ export async function updateSupplier(
     .maybeSingle();
 
   if (error) {
-    return { data: null, error: mapSupplierWriteError(error.message) };
+    return { data: null, error: supplierWriteError(error, "Could not update supplier.") };
   }
 
   if (!updated) {
