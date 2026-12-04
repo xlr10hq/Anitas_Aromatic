@@ -1,6 +1,8 @@
 import type {
+  BuyerType,
   KitPackingMode,
   LocationType,
+  OfferType,
   PackagingCategory,
   ProductType,
   SupplierType,
@@ -113,6 +115,45 @@ export const KIT_PACKING_MODE_OPTIONS: ReadonlyArray<{
   },
 ];
 
+export const BUYER_TYPE_LABELS: Record<BuyerType, string> = {
+  distributor: "Distributor",
+  wholesale_retailer: "Wholesale Retailer",
+  salon: "Salon",
+  d2c: "Direct-to-Consumer",
+};
+
+export const BUYER_TYPE_OPTIONS: ReadonlyArray<{
+  value: BuyerType;
+  label: string;
+}> = [
+  { value: "distributor", label: BUYER_TYPE_LABELS.distributor },
+  { value: "wholesale_retailer", label: BUYER_TYPE_LABELS.wholesale_retailer },
+  { value: "salon", label: BUYER_TYPE_LABELS.salon },
+  { value: "d2c", label: BUYER_TYPE_LABELS.d2c },
+];
+
+export const OFFER_TYPE_LABELS: Record<OfferType, string> = {
+  buy_x_get_y: "Buy X Get Y",
+  extra_discount: "Extra Discount",
+};
+
+export const OFFER_TYPE_OPTIONS: ReadonlyArray<{
+  value: OfferType;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "buy_x_get_y",
+    label: OFFER_TYPE_LABELS.buy_x_get_y,
+    description: "Free units added when the customer buys a set quantity.",
+  },
+  {
+    value: "extra_discount",
+    label: OFFER_TYPE_LABELS.extra_discount,
+    description: "A percentage off every unit, with no free quantity.",
+  },
+];
+
 const INR_FORMATTER = new Intl.NumberFormat("en-IN", {
   style: "currency",
   currency: "INR",
@@ -153,5 +194,31 @@ export function formatDate(value: string | null | undefined): string {
     day: "2-digit",
     month: "short",
     year: "numeric",
+  }).format(date);
+}
+
+/**
+ * Date-only values (`YYYY-MM-DD`) are calendar dates, not instants. Format them
+ * in UTC so the server render and every browser agree on the same day.
+ */
+export function formatDateOnly(value: string | null | undefined): string {
+  if (!value) {
+    return "—";
+  }
+
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+
+  if (!match) {
+    return formatDate(value);
+  }
+
+  const [, year, month, day] = match;
+  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
   }).format(date);
 }
