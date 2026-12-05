@@ -12,7 +12,9 @@ Update this file before finishing every backend sprint.
 
 | # | Filename | Scope |
 | :--- | :--- | :--- |
-| **0014** | **`0014_sprint6_rls_and_inventory_rpcs.sql`** | **Latest merged migration** — Inventory RLS (read-only to admin/editor) + atomic `transfer_distributor_stock()`, `assemble_prepacked_kits()` and `adjust_stock_manually()` (Manual Safety Gate #3) |
+| **0016** | **`0016_sprint7_rls_and_orders_rpcs.sql`** | **Latest merged migration** — Orders RLS (read-only to admin/editor) + atomic `create_order_with_items()`, `cancel_order()`, `get_fefo_suggested_batches()` and `dispatch_order()` |
+| 0015 | `0015_sprint7_orders_and_channel_mappings.sql` | `order_channel` / `order_status` enums, `order_number_seq`, `channel_sku_mappings`, `orders`, `order_items`, immutable `order_dispatch_allocations`, dispatch delete guards, house D2C buyers |
+| 0014 | `0014_sprint6_rls_and_inventory_rpcs.sql` | Inventory RLS (read-only to admin/editor) + atomic `transfer_distributor_stock()`, `assemble_prepacked_kits()` and `adjust_stock_manually()` (Manual Safety Gate #3) |
 | 0013 | `0013_sprint6_inventory_assemblies_and_adjustments.sql` | `stock_adjustment_reason` enum, kit assembly / stock adjustment number sequences, `kit_assemblies`, `kit_assembly_consumptions`, `stock_adjustments`, append-only triggers, catalog delete guards |
 | 0012 | `0012_sprint5_rls_and_grn_rpc.sql` | GRN RLS (read-only to admin/editor) + atomic `submit_grn()` (Manual Safety Gate #2) |
 | 0011 | `0011_sprint5_grn_schema.sql` | `grn_number_seq` + `generate_grn_number()`, `goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`, append-only triggers, tightened post-draft `purchase_order_items.received_qty` guard |
@@ -27,7 +29,7 @@ Update this file before finishing every backend sprint.
 | 0002 | `0002_sprint0_rls_and_ledger_rpc.sql` | Core RLS, `get_my_role()`, `exec_stock_movement()` |
 | 0001 | `0001_sprint0_core_schema.sql` | Enums, users, storage_locations, batches, ledger, balances |
 
-**Next migration number: `0015`** (backend track only; never edit an already-merged migration).
+**Next migration number: `0017`** (backend track only; never edit an already-merged migration).
 
 ---
 
@@ -48,6 +50,8 @@ Update this file before finishing every backend sprint.
 | `po_type` | `finished_goods`, `packaging` |
 | `po_status` | `draft`, `approved`, `sent`, `partially_received`, `closed`, `cancelled` |
 | `stock_adjustment_reason` | `marketplace_rto_restock`, `marketplace_rto_damaged`, `damaged_scrap`, `expired_write_off`, `physical_count_shortage`, `physical_count_surplus` |
+| `order_channel` | `in_house`, `rupyz`, `distributor_direct`, `shopify`, `amazon`, `flipkart` |
+| `order_status` | `pending`, `dispatched`, `cancelled` |
 
 TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in `src/types/database.ts`.
 
@@ -77,6 +81,10 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `kit_assemblies` | `assembly_number` (unique), `kit_product_id`, `kit_batch_id`, `location_id`, `quantity_assembled`, `kit_in_movement_id` (unique), `notes`, `assembled_by` | **Append-only** pre-packed kit assembly header. `assembly_number` defaults to `generate_kit_assembly_number()` (`KIT-YYYY-NNNN` from `kit_assembly_number_seq`, never `max()+1`) and is immutable. `quantity_assembled > 0`; `kit_in_movement_id` is the single `stock_in` ledger row that credited the kit batch. Only `assemble_prepacked_kits()` writes this table. |
 | `kit_assembly_consumptions` | `kit_assembly_id`, `item_type`, `item_id`, `batch_id`, `quantity_consumed`, `stock_movement_id` (unique) | **Append-only** snapshot of every component batch (`item_type = product`, `batch_id` required) and kit outer packaging (`item_type = packaging`, `batch_id` null) consumed by one assembly. `quantity_consumed > 0`; unique `(kit_assembly_id, item_type, item_id, batch_id)` with `NULLS NOT DISTINCT`, so duplicate lines inside one assembly are impossible. Only `assemble_prepacked_kits()` writes this table. |
 | `stock_adjustments` | `adjustment_number` (unique), `location_id`, `item_type`, `item_id`, `batch_id`, `reason_code`, `quantity`, `quantity_change`, `stock_movement_id` (unique), `external_reference`, `notes`, `adjusted_by` | **Append-only Manual Safety Gate #3 audit log.** `adjustment_number` defaults to `generate_stock_adjustment_number()` (`ADJ-YYYY-NNNN` from `stock_adjustment_number_seq`, never `max()+1`). `quantity > 0`; trimmed `notes` mandatory. Reason/sign consistency: RTO restock + physical surplus → `quantity_change = quantity`; damaged scrap / expired write-off / physical shortage → `quantity_change = -quantity`; `marketplace_rto_damaged` → `quantity_change = 0` with `stock_movement_id is null` (audit-only: dispatch already deducted the goods). All non-zero deltas require `stock_movement_id`. Marketplace RTO reasons are finished goods (`item_type = product`) only. `external_reference` carries the marketplace order id / AWB. Only `adjust_stock_manually()` writes this table. |
+| `channel_sku_mappings` | `channel`, `external_sku`, `external_listing_id`, `product_id`, `pack_multiplier`, `is_active` | Unique per `(channel, lower(btrim(external_sku)))` and per `(channel, lower(btrim(external_listing_id)))` when a listing id is present. `channel` is limited to `rupyz` / `shopify` / `amazon` / `flipkart`. The validation trigger trims both keys, locks the product `FOR KEY SHARE` and rejects `kit_only_item` / non-sellable products (`22023`); an inactive product is rejected on insert, product change or reactivation. `pack_multiplier > 0` converts a marketplace bundle into base units. |
+| `orders` | `order_number` (unique), `channel`, `external_order_id`, `external_shipment_id`, `buyer_id`, `fulfilled_from_location_id`, `order_date`, `status`, `buyer_discount_pct`, `customer_name`, `shipping_city`, `awb_number`, `notes`, `gross_amount`, `discount_amount`, `net_amount`, `created_by`, `dispatched_by`, `dispatched_at`, `cancelled_by`, `cancelled_at`, `cancellation_reason` | **RPC-written only.** `order_number` defaults to `generate_order_number()` (`ORD-YYYY-NNNN` from `order_number_seq`, never `max()+1`) and is immutable. `(channel, lower(btrim(external_order_id)))` is unique when present, so multi-channel imports and webhooks are idempotent. Dispatch metadata is mandatory exactly when `status = 'dispatched'`; cancellation metadata + a trimmed reason are mandatory exactly when `status = 'cancelled'`. Hard deletes raise `42501`; cancel a pending order instead. Header totals are recomputed by the RPCs from `order_items` (never set by callers). |
+| `order_items` | `order_id`, `product_id`, `applied_offer_id`, `billed_quantity`, `free_quantity`, `unit_mrp`, `base_discount_pct`, `extra_discount_pct`, `final_discount_pct` | **RPC-written only.** `total_quantity = billed_quantity + free_quantity`, `line_gross`, `line_discount` and `line_net` are **generated** stored columns. Gross pricing bills `billed_quantity` only; dispatch deducts `billed_quantity + free_quantity`. Multiple lines for the same product on one order are intentional (e.g. marketplace single + multi-pack at different unit prices). Hard deletes raise `42501`. |
+| `order_dispatch_allocations` | `order_id`, `order_item_id`, `item_type`, `item_id`, `batch_id`, `batch_mrp`, `quantity_dispatched`, `stock_movement_id` (unique) | **Append-only immutable FEFO / pack-on-order snapshot**, written only by `dispatch_order()`. Product rows require a batch + `batch_mrp`; packaging rows forbid both. Unique per `(order_item_id, item_type, item_id, batch_id)` with `NULLS NOT DISTINCT`. `stock_movement_id` is the exact ledger row posted for the allocation. Any UPDATE/DELETE raises `42501` for every role. |
 
 ---
 
@@ -106,6 +114,10 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `kit_assemblies` | SELECT only | SELECT only | **No access** |
 | `kit_assembly_consumptions` | SELECT only | SELECT only | **No access** |
 | `stock_adjustments` | SELECT only | SELECT only | **No access** |
+| `channel_sku_mappings` | Full CRUD | Full CRUD | **No access** |
+| `orders` | SELECT only (writes RPC-only) | SELECT only (writes RPC-only) | **No access** |
+| `order_items` | SELECT only (writes RPC-only) | SELECT only (writes RPC-only) | **No access** |
+| `order_dispatch_allocations` | SELECT only (writes RPC-only) | SELECT only (writes RPC-only) | **No access** |
 
 RLS is the source of truth. Server actions add friendly pre-checks but never widen these rules.
 
@@ -517,6 +529,140 @@ requireInventoryRole(client: InventoryClient, allowed: readonly UserRole[]): Pro
 - `adjust_stock_manually()` posts `damage` / `wastage` / `adjustment` movements for real stock changes. `marketplace_rto_damaged` is a **zero-delta** audit row (`quantity_change = 0`, `stock_movement_id = NULL`) because dispatch already deducted the goods — never restock or deduct it a second time.
 - Catalog deletes are blocked (`23503`) once a product or packaging material is referenced by `stock_adjustments` or `kit_assembly_consumptions`, so a zero-movement RTO audit row can never be orphaned.
 
+### `src/modules/orders/` (Sprint 7)
+
+Payload types live in `src/modules/orders/types.ts` (import them from the frontend without pulling server code):
+
+- `ActionResult<T>` — `{ data: T | null; error: string | null }`
+- `ImportableOrderChannel` — `'rupyz' | 'shopify' | 'amazon' | 'flipkart'`
+- `OrderListItem` — `id, order_number, channel, external_order_id, external_shipment_id, buyer_id, buyer_name, buyer_type, fulfilled_from_location_id, location_name, order_date, status, buyer_discount_pct, customer_name, shipping_city, awb_number, notes, gross_amount, discount_amount, net_amount, item_count, total_quantity, created_by, created_by_name, dispatched_at, cancelled_at, created_at, updated_at`
+- `OrderBuyerSummary` — `id, company_name, buyer_type, base_discount_pct, payment_terms, gstin, city, state, contact_person, phone, email, linked_location_id`
+- `OrderLocationSummary` — `id, name, location_type`
+- `OrderDetailLine` — `id, product_id, sku_code, product_name, product_type, kit_packing_mode, applied_offer_id, applied_offer_title, billed_quantity, free_quantity, total_quantity, unit_mrp, base_discount_pct, extra_discount_pct, final_discount_pct, line_gross, line_discount, line_net, created_at`
+- `OrderDispatchAllocationItem` — `id, order_item_id, item_type, item_id, item_code, item_name, batch_id, batch_number, expiry_date, batch_mrp, quantity_dispatched, stock_movement_id, created_at`
+- `OrderDetail` — `OrderListItem & { buyer, location, dispatched_by, dispatched_by_name, cancelled_by, cancelled_by_name, cancellation_reason, lines, dispatch_allocations }`
+- `OrderFilter` — `{ channel?, status?, buyer_id?, fulfilled_from_location_id?, date_from?, date_to?, search?, limit?, offset? }`
+- `OrderPricingLineInput` — `{ product_id, billed_quantity, free_quantity?, unit_mrp?, applied_offer_id?, extra_discount_pct?, final_discount_pct? }`
+- `PreviewOrderPricingInput` — `{ buyer_id, order_date?, items: OrderPricingLineInput[] }`
+- `OrderEligibleOffer` — `id, title, offer_type, applicable_product_id, applicable_buyer_type, buy_quantity, get_free_quantity, extra_discount_pct, valid_from, valid_to`
+- `OrderPricingLinePreview` — `product_id, sku_code, product_name, product_type, is_sold_separately, billed_quantity, free_quantity, total_quantity, unit_mrp, applied_offer_id, applied_offer_title, base_discount_pct, extra_discount_pct, final_discount_pct, line_gross, line_discount, line_net, eligible_offers`
+- `OrderPricingPreview` — `{ buyer_id, buyer_name, buyer_type, base_discount_pct, order_date, lines, totals: { billed_quantity, free_quantity, gross_amount, discount_amount, net_amount } }`
+- `CreateOrderInput` — `{ channel, buyer_id, fulfilled_from_location_id, order_date?, external_order_id?, external_shipment_id?, customer_name?, shipping_city?, awb_number?, notes?, items }`
+- `CreateOrderResult` — `{ order_id, order_number, detail, detail_error }` (the order is committed once the RPC returns; a failed detail read only populates `detail_error`)
+- `OrderFefoBatchAllocation` — `product_id, sku_code, product_name, batch_id, batch_number, expiry_date, batch_mrp, quantity`
+- `OrderFefoSuggestionLine` — `order_item_id, product_id, sku_code, product_name, product_type, kit_packing_mode, billed_quantity, free_quantity, total_quantity, unit_mrp, product_allocations, shortage_qty, can_fulfil`
+- `OrderFefoPackagingRequirement` — `order_item_id, product_id, packaging_material_id, packaging_code, name, required_qty, available_qty, shortage_qty, sufficient`
+- `OrderFefoSuggestion` — `{ order_id, order_number, fulfilled_from_location_id, can_dispatch, lines, packaging_requirements }`
+- `DispatchOrderBatchInput` — `{ order_item_id, product_id, batch_id, quantity }`
+- `DispatchOrderInput` — `{ order_id, allocations?, awb_number?, notes? }`
+- `DispatchOrderResult` — `{ order_id, order_number, dispatched_at, detail, detail_error }`
+- `ChannelSkuMappingListItem` — `id, channel, external_sku, external_listing_id, product_id, sku_code, product_name, product_type, is_sold_separately, pack_multiplier, is_active, created_at, updated_at`
+- `ChannelSkuMappingFilter` — `{ channel?, product_id?, is_active?, search?, limit?, offset? }`
+- `CreateChannelSkuMappingInput` / `UpdateChannelSkuMappingInput`
+- `HouseD2cBuyer` — `{ channel, buyer_id, company_name, buyer_type, payment_terms, is_active }`
+- `ChannelOrderImportRow` — `{ external_order_id, external_shipment_id?, external_sku?, external_listing_id?, rupyz_customer_id?, buyer_name?, quantity, unit_mrp?, customer_name?, shipping_city?, awb_number?, order_date?, notes? }`
+- `ChannelOrderImportStatus` — `'valid' | 'duplicate' | 'unmapped_sku' | 'unmapped_buyer' | 'error' | 'imported'`
+- `ChannelOrderImportOrderResult` — `{ external_order_id, status, message, order_id, order_number, line_count }`
+- `ChannelOrderImportUnmappedSku` — `{ channel, external_sku, external_listing_id }`
+- `ChannelOrderImportResult` — `{ orders, summary: { total_orders, valid, duplicate, unmapped_sku, unmapped_buyer, error, imported }, unmapped_skus }`
+- `ImportChannelOrdersInput` — `{ channel, rows, dryRun? }`
+
+`src/modules/orders/orders.ts`
+
+```ts
+listOrders(filter?: OrderFilter): Promise<ActionResult<OrderListItem[]>>                 // admin, editor
+getOrderDetail(orderId: string): Promise<ActionResult<OrderDetail>>                     // admin, editor
+previewOrderPricing(input: PreviewOrderPricingInput): Promise<ActionResult<OrderPricingPreview>> // admin, editor
+createOrder(input: CreateOrderInput): Promise<ActionResult<CreateOrderResult>>          // admin, editor
+cancelOrder(orderId: string, reason: string): Promise<ActionResult<OrderDetail>>       // admin, editor
+```
+
+- `listOrders()` filters by `channel`, `status`, `buyer_id`, `fulfilled_from_location_id`, `date_from`, `date_to` (exclusive next-UTC-day upper bound), `search` (matches `order_number`, `external_order_id`, `external_shipment_id`, `customer_name`, `awb_number` and buyer `company_name`), `limit` (1–500, default 50) and `offset`. Ordering is `order_date desc, created_at desc, id desc`. Buyer/name searches resolve **all** matching buyer ids with `fetchAllPages` (never a 50-id `SEARCH_ID_LIMIT` truncation), chunk id filters with `chunkArray(ids, 100)` and merge bounded branches before paging. `item_count` / `total_quantity` are aggregated from `order_items` with paged reads.
+- `getOrderDetail()` returns the header, buyer & location metadata, lines (with SKU, name, product type, kit packing mode and applied offer title) and the immutable dispatch allocation snapshot joined with product/packaging codes and batch details.
+- `previewOrderPricing()` is **read-only**. It returns the buyer's `base_discount_pct`, every active eligible offer per line on `order_date`, auto-calculated `free_quantity` from the best applicable `buy_x_get_y` offer, `extra_discount_pct` from the best applicable `extra_discount` offer, `final_discount_pct`, per-line gross/discount/net and header totals. An explicit `applied_offer_id` must be active, in-window and compatible with the product + buyer type.
+- `createOrder()` calls `create_order_with_items()` and then reads the detail. Because the order is committed once the RPC returns, it always returns `error: null` with `{ order_id, order_number, detail, detail_error }`; callers must **not** retry when `detail` is `null`.
+- `cancelOrder()` calls `cancel_order()` and returns the updated `OrderDetail`.
+
+`src/modules/orders/dispatch.ts`
+
+```ts
+getOrderFefoSuggestions(orderId: string): Promise<ActionResult<OrderFefoSuggestion>>  // admin, editor
+dispatchOrder(input: DispatchOrderInput): Promise<ActionResult<DispatchOrderResult>>  // admin, editor
+```
+
+- `getOrderFefoSuggestions()` calls `get_fefo_suggested_batches()` and returns the typed preview. `can_dispatch: false` means the RPC would raise an `Insufficient stock` error.
+- `dispatchOrder()` calls `dispatch_order()` (auto-FEFO when `allocations` is omitted; validated manual batch allocations otherwise) and returns `{ order_id, order_number, dispatched_at, detail, detail_error }` with `error: null` once committed. A failed detail read is reported through `detail_error` only — never retry.
+
+`src/modules/orders/channel-mappings.ts`
+
+```ts
+listChannelSkuMappings(filter?: ChannelSkuMappingFilter): Promise<ActionResult<ChannelSkuMappingListItem[]>> // admin, editor
+createChannelSkuMapping(input: CreateChannelSkuMappingInput): Promise<ActionResult<ChannelSkuMappingListItem>> // admin, editor
+updateChannelSkuMapping(id: string, input: UpdateChannelSkuMappingInput): Promise<ActionResult<ChannelSkuMappingListItem>> // admin, editor
+toggleChannelSkuMappingActive(id: string, isActive: boolean): Promise<ActionResult<ChannelSkuMappingListItem>> // admin, editor
+```
+
+`search` matches `external_sku`, `external_listing_id` and the mapped product's `sku_code` / `name` (case-insensitive; `(`, `)`, `_`, `,`, `%` are preserved as literal characters by `buildPostgrestIlikeOr()`). Product name search resolves all product ids and merges bounded branches, then pages.
+
+`src/modules/orders/channel-import.ts`
+
+```ts
+listHouseD2cBuyers(): Promise<ActionResult<HouseD2cBuyer[]>>                                  // admin, editor
+importChannelOrdersBatch(input: ImportChannelOrdersInput): Promise<ActionResult<ChannelOrderImportResult>> // admin, editor
+```
+
+- `listHouseD2cBuyers()` returns the three house accounts keyed by channel: `Shopify Website (D2C)` → `shopify`, `Amazon India (Marketplace)` → `amazon`, `Flipkart (Marketplace)` → `flipkart` (`buyer_id: null` when missing/inactive).
+- `importChannelOrdersBatch()` accepts browser-parsed CSV/TSV/XLSX rows (max 1,000 per call) and groups them by trimmed/lower-cased `external_order_id`. Marketplace channels auto-bind their house D2C buyer; `rupyz` resolves `rupyz_customer_id` then case-insensitive `buyer_name` (missing → `unmapped_buyer`).
+- Product resolution checks active `channel_sku_mappings` by `(channel, external_sku)` then `(channel, external_listing_id)`, then falls back to exact active `products.sku_code` (or `rupyz_product_id` for `rupyz`) where `is_sold_separately = true`. `billed_quantity = quantity * pack_multiplier`; when `pack_multiplier > 1`, a supplied `unit_mrp` is the **pack** price and is divided by the multiplier before it is stored as the per-base-unit MRP. Unresolved items flag the order as `unmapped_sku` and are returned deduplicated in `unmapped_skus`.
+- Existing orders on `(channel, external_order_id)` are checked in 100-id chunks and reported as `duplicate` without writing in `dryRun: true`. On `dryRun: false`, each valid order goes through `create_order_with_items()`; a `23505` race is caught and reported as `duplicate`. Also available to editors.
+
+`src/modules/orders/schemas.ts` (Zod, `.strict()` where applicable):
+
+```ts
+isValidCalendarDate(value: string): boolean                 // rejects 2025-02-30
+isoDateSchema                                               // real calendar date, YYYY-MM-DD
+optionalIsoDateSchema                                       // same, nullable + optional
+hasAtMostTwoDecimals(value: number): boolean
+moneySchema                                                 // finite, 0 – 99,999,999.99, max 2 decimals
+discountPctSchema                                           // finite 0 – 100, max 2 decimals
+buildPostgrestIlikeOr(columns, rawTerm): string             // literal ILIKE, preserves ( ) _ , %
+sanitizeSearch(value: string): string
+orderFilterSchema                                           // { channel?; status?; buyer_id?; fulfilled_from_location_id?; date_from?; date_to?; search?; limit?; offset? }
+orderPricingLineSchema                                      // { product_id; billed_quantity int > 0; free_quantity? int ≥0; unit_mrp? money|null; applied_offer_id? uuid|null; extra_discount_pct?; final_discount_pct? }
+previewOrderPricingSchema                                   // { buyer_id; order_date?; items ≥1 }
+createOrderSchema                                           // { channel; buyer_id; fulfilled_from_location_id; order_date?; external_*?; customer_name?; shipping_city?; awb_number?; notes?; items ≥1 } — marketplace requires external_order_id
+cancelOrderSchema                                           // { order_id; reason 1–2000 (trimmed) }
+orderIdSchema                                               // { order_id: uuid }
+dispatchOrderBatchSchema                                    // { order_item_id; product_id; batch_id; quantity int > 0 }
+dispatchOrderSchema                                         // { order_id; allocations? ≥1 unique (item, product, batch); awb_number?; notes? }
+importableOrderChannelSchema                                // 'rupyz' | 'shopify' | 'amazon' | 'flipkart'
+channelSkuMappingFilterSchema                               // { channel?; product_id?; is_active?; search?; limit?; offset? }
+createChannelSkuMappingSchema                               // { channel (rupyz/shopify/amazon/flipkart); external_sku 1–120; external_listing_id?; product_id; pack_multiplier? int > 0; is_active? }
+updateChannelSkuMappingSchema                               // partial
+channelOrderImportRowSchema                                 // { external_order_id 1–200; external_sku?/external_listing_id? (one required); quantity int > 0; unit_mrp?; ... }
+importChannelOrdersSchema                                   // { channel; rows 1–1000; dryRun? }
+formatZodError(error: ZodError): string
+```
+
+Types exported by the schemas file: `OrderFilter`, `ChannelSkuMappingFilter`, `OrderPricingLine`, `PreviewOrderPricingInput`, `CreateOrderInput`, `CancelOrderInput`, `DispatchOrderBatch`, `DispatchOrderInput`, `CreateChannelSkuMappingInput`, `UpdateChannelSkuMappingInput`, `ChannelOrderImportRow`, `ImportChannelOrdersInput`.
+
+`src/modules/orders/auth.ts` (internal guard, not a Server Action)
+
+```ts
+OrdersClient = SupabaseClient<Database>
+ORDER_STAFF_ROLES = ['admin', 'editor']
+requireOrdersRole(client: OrdersClient): Promise<{ role: UserRole; error: null } | { role: null; error: string }>
+```
+
+### Behaviour notes (Sprint 7)
+
+- `orders`, `order_items` and `order_dispatch_allocations` are **admin/editor read**, **viewer none**, and reject direct `INSERT` / `UPDATE` / `DELETE` for every API role (`42501`). Every write goes through the RPCs.
+- `channel_sku_mappings` is admin/editor CRUD; viewers see 0 rows and cannot write.
+- The three house D2C buyers are provisioned idempotently by migration 0015. They always have `base_discount_pct = 0` and `next_reorder_due_date = null`.
+- B2B channels (`in_house`, `rupyz`, `distributor_direct`) re-price every non-pack-on-order line at dispatch from the **actual batches** consumed: `unit_mrp = round(sum(qty * batch_mrp) / sum(qty), 2)`. Marketplace channels and `pack_on_order` kits keep the booked `unit_mrp`.
+- `distributor_direct` orders must be fulfilled from the buyer's own consignment location; `in_house` / `rupyz` / marketplace orders must be fulfilled from an active Main Office. Marketplace orders require a D2C buyer and a non-empty `external_order_id`.
+- `get_fefo_suggested_batches()` tracks remaining availability across **all** lines, so a shared SKU, a shared pack-on-order component or shared packaging never double-counts the same batch. `dispatch_order()` advisory-locks every touched `(item_id, location)` slot in deterministic `(item_type, item_id)` order before reading balances.
+
 ---
 
 ## 6. Postgres RPCs
@@ -543,8 +689,15 @@ requireInventoryRole(client: InventoryClient, allowed: readonly UserRole[]): Pro
 | `adjust_stock_manually` | `(p_location_id uuid, p_item_type item_type, p_item_id uuid, p_batch_id uuid, p_reason_code stock_adjustment_reason, p_quantity int, p_notes text, p_external_reference text?)` → table `(adjustment_id, adjustment_number, quantity_change, stock_movement_id)` | `admin`, `editor` | **Manual Safety Gate #3.** Requires a positive quantity and a trimmed inspection note (`22023`), an active location and an existing item (`FOR KEY SHARE`); rejects pack-on-order kits. Products need a batch that belongs to them; packaging forbids a batch. Marketplace RTO reasons require `main_office` + finished goods, and an expired return cannot be restocked (`'Expired returns cannot be restocked; record as marketplace_rto_damaged instead'`). Maps `marketplace_rto_restock` / `physical_count_surplus` → `adjustment` (`+quantity`), `damaged_scrap` → `damage` (`-quantity`), `expired_write_off` → `wastage` (`-quantity`), `physical_count_shortage` → `adjustment` (`-quantity`), and `marketplace_rto_damaged` → **zero delta, no movement** (audit only). Advisory-locks the stock slot for real deltas, posts the ledger row and inserts the immutable `stock_adjustments` record in one transaction. Rejects `viewer` with `42501`. |
 | `generate_kit_assembly_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `KIT-YYYY-NNNN` from `public.kit_assembly_number_seq`, padded to at least 4 digits and never truncated. |
 | `generate_stock_adjustment_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `ADJ-YYYY-NNNN` from `public.stock_adjustment_number_seq`, padded to at least 4 digits and never truncated. |
+| `generate_order_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `ORD-YYYY-NNNN` from `public.order_number_seq`, padded to at least 4 digits and never truncated. Only the `orders.order_number` default calls it. |
+| `_allocate_fefo_product` | `(p_product_id uuid, p_location_id uuid, p_required int, p_remaining jsonb)` → `jsonb` | internal only (`REVOKE ALL` from `public`, `anon`, `authenticated`) | Private FEFO picker used by the preview + dispatch RPCs. Walks non-expired batches (`expiry_date asc, batch_id asc`), honours a shared running `remaining` map and returns `{ remaining, allocations, shortage }`. |
+| `_allocate_fefo_packaging` | `(p_packaging_material_id uuid, p_location_id uuid, p_required int, p_remaining jsonb)` → `jsonb` | internal only (`REVOKE ALL` from `public`, `anon`, `authenticated`) | Private pack-on-order packaging picker. Returns `{ remaining, quantity, shortage, available }` against the shared running map. |
+| `create_order_with_items` | `(p_channel order_channel, p_buyer_id uuid, p_fulfilled_from_location_id uuid, p_order_date date default current_date, p_external_order_id text?, p_external_shipment_id text?, p_customer_name text?, p_shipping_city text?, p_awb_number text?, p_notes text?, p_items jsonb default '[]')` → table `(order_id, order_number)` | `admin`, `editor` | Validates channel ↔ buyer/location compatibility, a non-empty item array, active/sellable products, positive integer quantities, finite 2-dp `unit_mrp` (rejecting `NaN` / `Infinity` / `-Infinity`), optional active/in-window offers and finite 0–100 discounts (`final_discount_pct` defaults to `least(100, buyer.base_discount_pct + extra_discount_pct)`), then inserts the header + lines atomically and persists header totals from the generated line columns. |
+| `cancel_order` | `(p_order_id uuid, p_reason text)` → `orders` | `admin`, `editor` | Locks the order `FOR UPDATE`, requires `status = 'pending'` and a non-empty trimmed reason, then stamps `cancelled_by` / `cancelled_at` / `cancellation_reason`. Dispatched and cancelled orders cannot be cancelled. |
+| `get_fefo_suggested_batches` | `(p_order_id uuid)` → `jsonb` | `admin`, `editor` (viewer `42501`) | Read-only FEFO preview for a pending order. Returns `{ order_id, order_number, fulfilled_from_location_id, can_dispatch, lines, packaging_requirements }`. For `pack_on_order` kits it expands `kit_components` (`qty_per_kit * total_quantity`) and `product_packaging_links` (`qty_per_unit * total_quantity`); every line shares one running availability map so nothing is double-counted. Missing order → `23503`, non-pending → `22023`. |
+| `dispatch_order` | `(p_order_id uuid, p_allocations jsonb default null, p_awb_number text?, p_notes text?)` → table `(order_id, order_number, dispatched_at)` | `admin`, `editor` | One atomic transaction: lock the order `FOR UPDATE` and require `pending`; verify an active dispatch location; lock the buyer `FOR UPDATE`; snapshot every order line, product, pack-on-order component and packaging slot; `pg_advisory_xact_lock(hashtext('stock:' || item_id || ':' || location))` every distinct slot in deterministic `(item_type, item_id)` order; resolve auto-FEFO or validated manual allocations (unique item/product/batch, positive integers, batch belongs to product and is not expired, standard line sums equal `total_quantity`, every pack-on-order component sums to `qty_per_kit * total_quantity` and no stray products); post `dispatch` / `packaging_used` movements and insert the immutable `order_dispatch_allocations` snapshot; re-price B2B non-pack-on-order lines from actual batch MRP; recompute header totals; set `dispatched_by/at` (+ optional AWB/notes); update buyer reorder tracking (`d2c` → `next_reorder_due_date = null`, B2B → `+30` days). A shortage raises `P0001` and rolls everything back. |
 
-Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `grn_records_append_only` (`goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`), `inventory_audit_records_append_only` (`kit_assemblies`, `kit_assembly_consumptions`, `stock_adjustments`), `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `products_prevent_delete_referenced_by_po`, `packaging_materials_prevent_delete_referenced_by_po`, `products_prevent_delete_referenced_by_inventory_audit`, `packaging_materials_prevent_delete_referenced_by_inventory_audit`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `purchase_orders_validate`, `purchase_orders_validate_delete`, `purchase_order_items_validate`, `purchase_order_items_recalculate_totals`, `set_updated_at`.
+Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `grn_records_append_only` (`goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`), `inventory_audit_records_append_only` (`kit_assemblies`, `kit_assembly_consumptions`, `stock_adjustments`), `order_dispatch_allocations_append_only`, `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `products_prevent_delete_referenced_by_po`, `packaging_materials_prevent_delete_referenced_by_po`, `products_prevent_delete_referenced_by_inventory_audit`, `packaging_materials_prevent_delete_referenced_by_inventory_audit`, `packaging_materials_prevent_delete_referenced_by_dispatch`, `channel_sku_mappings_validate`, `orders_prevent_delete`, `order_items_prevent_delete`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `purchase_orders_validate`, `purchase_orders_validate_delete`, `purchase_order_items_validate`, `purchase_order_items_recalculate_totals`, `orders_set_updated_at`, `order_items_set_updated_at`, `set_updated_at`.
 
 PO state machine: `draft → approved | cancelled`, `approved → sent | cancelled`, `sent → partially_received | closed | cancelled`, `partially_received → closed`; `closed` and `cancelled` are terminal. Cancelling after release requires every line to have `received_qty = 0`. `po_number` and `created_by` are immutable, and `po_type` / `supplier_id` / `delivery_location_id` / `order_date` / `expected_delivery_date` / `notes` freeze once the PO leaves `draft`.
 
@@ -589,6 +742,7 @@ Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are
 - Gate 2 integrity errors: `"received_qty can only be updated via submit_grn()"` (`42501`, direct received-qty write) and `"received_qty must match recorded GRN receipts"` (`22023`). Purchase lines also reject `"Pack-on-order combo kits cannot be ordered on a purchase order; order their component products instead"` (`22023`).
 - GRN naming/validation messages: `"Invalid goods receipt note id."`, `"Goods receipt note not found."`, `"Purchase order line does not belong to this purchase order."`, `"Each purchase order line may only appear once on a GRN."`, `"Supplier does not have a linked factory location."`, `"Only sent or partially received purchase orders can be received via GRN."`
 - Sprint 6 (transfer / kit assembly / Gate 3) domain errors pass through verbatim: `"Distributor transfers must start at the main office"`, `"Distributor transfers must end at a distributor consignment location"`, `"Expired batch … cannot be transferred to a distributor"`, `"Pack-on-order combo kits cannot be transferred; transfer their component products instead"`, `"A kit batch number is required"`, `"Kit assembly must happen at the main office"`, `"Only combo kits can be assembled"`, `"Only pre-packed combo kits can be assembled; pack-on-order kits are assembled at dispatch"`, `"batch_mrp must be a positive finite amount with at most 2 decimals"`, `"Batch MRP must be greater than zero"`, `"Component … is under-allocated (required …, allocated …)"`, `"Component … is over-allocated (required …, allocated …)"`, `"Component … has no batch allocation for this assembly"`, `"Component … is not part of kit …"`, `"Component batch … is expired or expires before the kit manufacture date"`, `"Duplicate allocation for component … and batch …"`, `"Kit batch … already exists with different manufacture date, expiry date or MRP"`, `"An inspection note is required for manual stock adjustments"`, `"Marketplace RTO inspections apply to finished products only"`, `"Marketplace RTO inspections must be recorded at the main office"`, `"Expired returns cannot be restocked; record as marketplace_rto_damaged instead"`, `"A product batch is required for stock adjustments"`, `"Packaging adjustments cannot reference a product batch"`, `"Pack-on-order combo kits cannot be adjusted; adjust their component products instead"`, `"Cannot delete product because it is referenced by a stock adjustment or kit assembly. Deactivate it instead."`, `"Cannot delete packaging material because it is referenced by a stock adjustment or kit assembly. Deactivate it instead."`
+- Sprint 7 (orders / FEFO dispatch) domain errors pass through verbatim: `"Distributor-direct orders require a distributor buyer"`, `"Distributor-direct orders must be fulfilled from the buyer's consignment location"`, `"Distributor-direct orders must be fulfilled from a distributor consignment location"`, `"Marketplace orders require a D2C buyer"`, `"Marketplace orders must be fulfilled from the main office"`, `"A marketplace order requires an external order id"`, `"Orders must be fulfilled from the main office"`, `"An order needs at least one line item"`, `"Kit-only or non-sellable items cannot be added to sales orders"`, `"unit_mrp must be a non-negative finite amount with at most 2 decimals"`, `"extra_discount_pct must be a finite percentage with at most 2 decimals"`, `"final_discount_pct must be between 0 and 100"`, `"Offer … is not valid on …"`, `"Offer … does not apply to product …"`, `"Offer … does not apply to buyer type …"`, `"Only pending orders can be cancelled (current status: …)"`, `"A cancellation reason is required"`, `"Only pending orders can be dispatched (current status: …)"`, `"Only pending orders can be prepared for dispatch (current status: …)"`, `"Insufficient stock: …"`, `"Combo kit … has no components to dispatch"`, `"Each allocation requires order_item_id, product_id, batch_id and quantity"`, `"Duplicate allocation for order item …, product … and batch …"`, `"Expired batch … cannot be dispatched"`, `"Component … requires … units for order item … but … were allocated"`, `"Order item … requires … units but … were allocated"`, `"Kit-only or non-sellable items cannot be mapped to marketplace SKUs"`, `"Product … is inactive and cannot be mapped"`, `"Cannot delete packaging material because it is referenced by an order dispatch. Deactivate it instead."`.
 - Anything else (duplicate key, FK in use, RLS denial, CHECK failure) is replaced by `toSafeActionError()` with one of: `"A record with these details already exists."`, `"This record is still referenced by other data and cannot be changed."`, `"You do not have permission to perform this action."`, `"Some of the submitted values are invalid."`, `"A required field is missing."`, or the action's own fallback. Raw constraint/table/policy names are never returned.
 
 **Behaviour the UI must respect**
@@ -624,3 +778,15 @@ Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are
 - **Kit assembly drawer:** call `getKitAssemblyPreview(kitProductId, quantity)` on every edit to render the FEFO-suggested component batches, the projected earliest expiry and the kit outer-packaging availability. `can_assemble: false` means the RPC will reject the request. Submit through `assemblePrepackedKits()` only: the kit is committed once the RPC returns, so `error: null` + `detail: null` means show `detail_error` but **never retry**. The kit batch inherits the earliest consumed component expiry.
 - **Gate 3 drawer (RTO inspection / adjustments):** collect a mandatory inspection note; `marketplace_rto_restock` / `marketplace_rto_damaged` apply only to finished goods at the Main Office. `marketplace_rto_damaged` records a zero-delta audit row (stock is unchanged because dispatch already deducted it) — never restock or deduct it again. `listStockAdjustments()` is the audit log.
 - None of the three Sprint 6 tables accepts a direct write: `INSERT`/`UPDATE`/`DELETE` fail with `42501` and the rows are append-only triggers for the table owner too. Deleting a product/packaging material referenced by a Gate 3 row or kit consumption is blocked with `23503`; deactivate instead.
+
+**Sprint 7 (channel-agnostic orders, channel SKU mappings, FEFO dispatch, multi-channel importer)**
+
+- **Orders list:** call `listOrders({ channel?, status?, buyer_id?, fulfilled_from_location_id?, date_from?, date_to?, search?, limit?, offset? })`. Search is literal (EAN suffixes such as `8906127050060(1)` work) and matches order number, external ids, customer name, AWB and buyer company name. `date_to` is inclusive (`< next UTC day`).
+- **Create Order drawer:** call `previewOrderPricing({ buyer_id, order_date?, items })` on every edit to render the buyer's base discount, eligible offers, auto free quantity, extra discount, final discount and line totals. Submit through `createOrder()` only. The order is committed once the RPC returns: `error: null` + `detail: null` means show `detail_error` but **never resubmit**.
+- **Dispatch drawer:** call `getOrderFefoSuggestions(orderId)` to show the exact FEFO batches, expanded `pack_on_order` components and packaging requirements. `can_dispatch: false` means `dispatchOrder()` will reject the request. Manual batch allocations are optional; omit them for auto-FEFO. On success `dispatchOrder()` returns `{ order_id, order_number, dispatched_at, detail, detail_error }` with `error: null` — a `null` detail is **not** a failed dispatch, so never retry.
+- **Cancel:** only `pending` orders can be cancelled and the reason is mandatory. `cancelOrder(orderId, reason)` returns the updated detail.
+- **Channel SKU mappings:** CRUD is admin/editor-only. `pack_multiplier` converts a marketplace bundle into base units; a mapping can never point at a `kit_only_item` / non-sellable product.
+- **Multi-channel importer (Orders → Import):** parse CSV/TSV/XLSX **client-side** and send typed `rows` (max 1,000). Always run `importChannelOrdersBatch({ channel, rows, dryRun: true })` first and render the per-order statuses. `unmapped_skus` is deduplicated for a one-click "map this SKU" panel. When `pack_multiplier > 1`, the row's `unit_mrp` is treated as the **pack** price and divided by the multiplier. Duplicate `(channel, external_order_id)` rows (case-insensitive, trimmed) are reported as `duplicate` and are safe to re-run.
+- **House D2C accounts:** `listHouseD2cBuyers()` returns the three provisioned accounts keyed by channel; a missing/inactive account shows `buyer_id: null` / `is_active: false`.
+- **Viewers** cannot read orders, order items, dispatch allocations or channel SKU mappings, and cannot call any Sprint 7 RPC (`42501`). Editors have full order/mapping access but still cannot write the tables directly.
+- B2B orders are re-priced at dispatch from the actual batches consumed (weighted average batch MRP). Marketplace orders keep the imported `unit_mrp`; free units never add to `gross_amount`.
