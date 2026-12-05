@@ -81,6 +81,7 @@ export function sanitizeSearch(value: string): string {
 }
 
 const limitSchema = z.number().int().min(1).max(500).optional();
+const offsetSchema = z.number().int().min(0).optional();
 
 // ---------------------------------------------------------------------------
 // Purchase order line items
@@ -165,6 +166,7 @@ export const purchaseOrderFilterSchema = z.object({
   delivery_location_id: uuidSchema.optional(),
   search: z.string().trim().max(200).optional(),
   limit: limitSchema,
+  offset: offsetSchema,
 });
 
 export type PurchaseOrderFilter = z.infer<typeof purchaseOrderFilterSchema>;
@@ -249,6 +251,150 @@ export const reorderQueueFilterSchema = z.object({
 });
 
 export type ReorderQueueFilter = z.infer<typeof reorderQueueFilterSchema>;
+
+// ---------------------------------------------------------------------------
+// Goods receipt notes (Sprint 5 — Manual Safety Gate #2)
+// ---------------------------------------------------------------------------
+const boundedCount = (label: string) =>
+  z
+    .number()
+    .int(`${label} must be a whole number`)
+    .min(0, `${label} cannot be negative`)
+    .max(1_000_000, `${label} is too large`);
+
+const batchMrpSchema = z
+  .number()
+  .min(0, "MRP cannot be negative")
+  .max(99_999_999.99, "MRP is too large")
+  .refine(hasAtMostTwoDecimals, "MRP can have at most 2 decimal places");
+
+const blankToNull = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max, `Must be ${max} characters or fewer`)
+    .transform((value) => (value === "" ? null : value))
+    .nullable()
+    .optional();
+
+export const grnLineInputSchema = z
+  .object({
+    purchase_order_item_id: uuidSchema,
+    received_qty: boundedCount("Received quantity"),
+    damaged_qty: boundedCount("Damaged quantity").default(0),
+    packaging_wastage_qty: boundedCount("Packaging wastage").default(0),
+    batch_number: blankToNull(120),
+    mfg_date: optionalIsoDateSchema,
+    expiry_date: optionalIsoDateSchema,
+    batch_mrp: batchMrpSchema.nullable().optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.received_qty + value.damaged_qty <= 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["received_qty"],
+        message: "Each line must record at least one received or damaged unit",
+      });
+    }
+
+    if (value.mfg_date && value.expiry_date && value.expiry_date < value.mfg_date) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["expiry_date"],
+        message: "Expiry date must be on or after the manufacture date",
+      });
+    }
+
+    if (value.batch_mrp !== undefined && value.batch_mrp !== null && value.batch_mrp < 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["batch_mrp"],
+        message: "MRP cannot be negative",
+      });
+    }
+  });
+
+export type GrnLineInput = z.input<typeof grnLineInputSchema>;
+
+const grnItemsSchema = z
+  .array(grnLineInputSchema)
+  .min(1, "Add at least one GRN line")
+  .superRefine((items, ctx) => {
+    const seen = new Set<string>();
+
+    items.forEach((item, index) => {
+      if (seen.has(item.purchase_order_item_id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "purchase_order_item_id"],
+          message: "Each purchase order line may only appear once on a GRN",
+        });
+      }
+
+      seen.add(item.purchase_order_item_id);
+    });
+  });
+
+export const submitGrnInputSchema = z
+  .object({
+    purchase_order_id: uuidSchema,
+    received_date: isoDateSchema,
+    supplier_invoice_number: optionalText(120),
+    notes: optionalText(2000),
+    items: grnItemsSchema,
+  })
+  .strict();
+
+export type SubmitGrnInput = z.input<typeof submitGrnInputSchema>;
+
+const grnPreviewLineSchema = z
+  .object({
+    purchase_order_item_id: uuidSchema,
+    received_qty: boundedCount("Received quantity"),
+    damaged_qty: boundedCount("Damaged quantity").default(0),
+    packaging_wastage_qty: boundedCount("Packaging wastage").default(0),
+  })
+  .strict();
+
+export const grnPreviewInputSchema = z
+  .object({
+    purchase_order_id: uuidSchema,
+    items: z.array(grnPreviewLineSchema).optional().default([]),
+  })
+  .strict();
+
+export type GrnPreviewInput = z.input<typeof grnPreviewInputSchema>;
+
+export const grnFilterSchema = z.object({
+  purchase_order_id: uuidSchema.optional(),
+  supplier_id: uuidSchema.optional(),
+  po_type: poTypeSchema.optional(),
+  search: z.string().trim().max(200).optional(),
+  limit: limitSchema,
+  offset: offsetSchema,
+});
+
+export type GrnFilter = z.infer<typeof grnFilterSchema>;
+
+export const packagingBalancesAtLocationFilterSchema = z
+  .object({
+    location_id: uuidSchema,
+  })
+  .strict();
+
+export type PackagingBalancesAtLocationFilter = z.infer<
+  typeof packagingBalancesAtLocationFilterSchema
+>;
+
+export const recentBatchesFilterSchema = z
+  .object({
+    location_id: uuidSchema.optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  })
+  .strict();
+
+export type RecentBatchesFilter = z.infer<typeof recentBatchesFilterSchema>;
 
 // ---------------------------------------------------------------------------
 // Helpers

@@ -9,6 +9,32 @@ import type { PostgrestError } from "@supabase/supabase-js";
 export const POSTGREST_PAGE_SIZE = 1000;
 
 /**
+ * Supabase rejects request URLs longer than 16 KB, and a single `.in(...)`
+ * filter with a few hundred UUIDs is already close to that. Every id list used
+ * in a PostgREST filter must therefore be split into small chunks first.
+ */
+export const ID_FILTER_CHUNK_SIZE = 100;
+
+/**
+ * Splits a list into fixed-size chunks for `.in(...)` filters.
+ *
+ * @throws when `chunkSize` is not a positive integer.
+ */
+export function chunkArray<T>(items: readonly T[], chunkSize: number = ID_FILTER_CHUNK_SIZE): T[][] {
+  if (!Number.isInteger(chunkSize) || chunkSize < 1) {
+    throw new Error("chunkSize must be a positive integer");
+  }
+
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < items.length; index += chunkSize) {
+    chunks.push(items.slice(index, index + chunkSize));
+  }
+
+  return chunks;
+}
+
+/**
  * The minimal slice of a PostgREST builder this helper needs: a `range()`
  * transform that resolves to `{ data, error }`.
  *

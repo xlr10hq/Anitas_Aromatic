@@ -1,7 +1,7 @@
 /**
- * Database contract for Sprint 0–4.
+ * Database contract for Sprint 0–5.
  *
- * Hand-written to mirror `supabase/migrations/0001` – `0010`. Regenerate with
+ * Hand-written to mirror `supabase/migrations/0001` – `0012`. Regenerate with
  * `supabase gen types typescript` once the CLI is wired to the testing project,
  * then keep the exported aliases below in sync.
  */
@@ -412,6 +412,91 @@ export type PurchaseOrderItemInsert = {
 
 export type PurchaseOrderItemUpdate = Partial<PurchaseOrderItemInsert>;
 
+// ---------------------------------------------------------------------------
+// Goods receipt notes (Sprint 5 — Manual Safety Gate #2)
+// GRN tables are append-only: there is no Update type on purpose.
+// ---------------------------------------------------------------------------
+export type GoodsReceiptNoteRow = {
+  id: string;
+  grn_number: string;
+  purchase_order_id: string;
+  supplier_id: string;
+  delivery_location_id: string;
+  received_date: string;
+  supplier_invoice_number: string | null;
+  notes: string | null;
+  received_by: string;
+  created_at: string;
+};
+
+export type GoodsReceiptNoteInsert = {
+  id?: string;
+  grn_number?: string;
+  purchase_order_id: string;
+  supplier_id: string;
+  delivery_location_id: string;
+  received_date?: string;
+  supplier_invoice_number?: string | null;
+  notes?: string | null;
+  received_by: string;
+  created_at?: string;
+};
+
+export type GrnItemRow = {
+  id: string;
+  grn_id: string;
+  purchase_order_item_id: string;
+  item_type: ItemType;
+  item_id: string;
+  batch_id: string | null;
+  received_qty: number;
+  damaged_qty: number;
+  packaging_wastage_qty: number;
+  unit_cost: number;
+  created_at: string;
+};
+
+export type GrnItemInsert = {
+  id?: string;
+  grn_id: string;
+  purchase_order_item_id: string;
+  item_type: ItemType;
+  item_id: string;
+  batch_id?: string | null;
+  received_qty: number;
+  damaged_qty?: number;
+  packaging_wastage_qty?: number;
+  unit_cost: number;
+  created_at?: string;
+};
+
+export type GrnPackagingDeductionRow = {
+  id: string;
+  grn_id: string;
+  factory_location_id: string;
+  packaging_material_id: string;
+  used_qty: number;
+  wastage_qty: number;
+  /** Generated (`used_qty + wastage_qty`) — read-only. */
+  total_deducted_qty: number;
+  used_movement_id: string | null;
+  wastage_movement_id: string | null;
+  created_at: string;
+};
+
+export type GrnPackagingDeductionInsert = {
+  id?: string;
+  grn_id: string;
+  factory_location_id: string;
+  packaging_material_id: string;
+  used_qty?: number;
+  wastage_qty?: number;
+  used_movement_id?: string | null;
+  wastage_movement_id?: string | null;
+  created_at?: string;
+};
+
+
 export type BatchRow = {
   id: string;
   product_id: string;
@@ -550,6 +635,32 @@ export type PurchaseOrderTotals = {
   round_off_amount: number;
   total_amount: number;
 };
+
+export type SubmitGrnItemInput = {
+  purchase_order_item_id: string;
+  received_qty: number;
+  damaged_qty?: number;
+  packaging_wastage_qty?: number;
+  batch_number?: string | null;
+  mfg_date?: string | null;
+  expiry_date?: string | null;
+  batch_mrp?: number | null;
+};
+
+export type SubmitGrnArgs = {
+  p_purchase_order_id: string;
+  p_received_date: string;
+  p_supplier_invoice_number?: string | null;
+  p_notes?: string | null;
+  p_items: SubmitGrnItemInput[];
+};
+
+export type SubmitGrnResult = {
+  grn_id: string;
+  grn_number: string;
+  po_status: PoStatus;
+};
+
 
 // ---------------------------------------------------------------------------
 // Supabase `Database` generic
@@ -742,6 +853,97 @@ export type Database = {
           },
         ];
       };
+      goods_receipt_notes: {
+        Row: GoodsReceiptNoteRow;
+        Insert: GoodsReceiptNoteInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "goods_receipt_notes_purchase_order_id_fkey";
+            columns: ["purchase_order_id"];
+            isOneToOne: false;
+            referencedRelation: "purchase_orders";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "goods_receipt_notes_supplier_id_fkey";
+            columns: ["supplier_id"];
+            isOneToOne: false;
+            referencedRelation: "suppliers";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "goods_receipt_notes_delivery_location_id_fkey";
+            columns: ["delivery_location_id"];
+            isOneToOne: false;
+            referencedRelation: "storage_locations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "goods_receipt_notes_received_by_fkey";
+            columns: ["received_by"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      grn_items: {
+        Row: GrnItemRow;
+        Insert: GrnItemInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "grn_items_grn_id_fkey";
+            columns: ["grn_id"];
+            isOneToOne: false;
+            referencedRelation: "goods_receipt_notes";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "grn_items_purchase_order_item_id_fkey";
+            columns: ["purchase_order_item_id"];
+            isOneToOne: false;
+            referencedRelation: "purchase_order_items";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "grn_items_batch_id_fkey";
+            columns: ["batch_id"];
+            isOneToOne: false;
+            referencedRelation: "batches";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      grn_packaging_deductions: {
+        Row: GrnPackagingDeductionRow;
+        Insert: GrnPackagingDeductionInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "grn_packaging_deductions_grn_id_fkey";
+            columns: ["grn_id"];
+            isOneToOne: false;
+            referencedRelation: "goods_receipt_notes";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "grn_packaging_deductions_factory_location_id_fkey";
+            columns: ["factory_location_id"];
+            isOneToOne: false;
+            referencedRelation: "storage_locations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "grn_packaging_deductions_packaging_material_id_fkey";
+            columns: ["packaging_material_id"];
+            isOneToOne: false;
+            referencedRelation: "packaging_materials";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -823,6 +1025,10 @@ export type Database = {
       cancel_purchase_order: {
         Args: { p_po_id: string; p_reason: string };
         Returns: PurchaseOrderRow;
+      };
+      submit_grn: {
+        Args: SubmitGrnArgs;
+        Returns: SubmitGrnResult[];
       };
     };
     Enums: {

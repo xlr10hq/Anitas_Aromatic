@@ -348,13 +348,18 @@ export async function listPurchaseOrders(
     return { data: null, error: access.error };
   }
 
-  const { status, po_type, supplier_id, delivery_location_id, search, limit } = parsed.data;
+  const { status, po_type, supplier_id, delivery_location_id, search, limit, offset } =
+    parsed.data;
+
+  const pageSize = limit ?? 100;
+  const start = offset ?? 0;
 
   let query = supabase
     .from("purchase_orders")
     .select("*")
     .order("created_at", { ascending: false })
-    .limit(limit ?? 100);
+    .order("id", { ascending: true })
+    .range(start, start + pageSize - 1);
 
   if (status) {
     query = query.eq("status", status);
@@ -376,7 +381,32 @@ export async function listPurchaseOrders(
     const term = sanitizeSearch(search);
 
     if (term) {
-      query = query.or(`po_number.ilike.%${term}%,notes.ilike.%${term}%`);
+      // `supplier_name` is not a column on purchase_orders, so resolve the
+      // matching supplier ids first and OR them into the PO-level search.
+      const { data: supplierMatches, error: supplierSearchError } = await supabase
+        .from("suppliers")
+        .select("id")
+        .ilike("name", `%${term}%`)
+        .limit(200);
+
+      if (supplierSearchError) {
+        return {
+          data: null,
+          error: toSafeActionError(
+            supplierSearchError,
+            "Could not search purchase orders by supplier.",
+          ),
+        };
+      }
+
+      const orParts = [`po_number.ilike.%${term}%`, `notes.ilike.%${term}%`];
+      const supplierIds = (supplierMatches ?? []).map((row) => row.id);
+
+      if (supplierIds.length > 0) {
+        orParts.push(`supplier_id.in.(${supplierIds.join(",")})`);
+      }
+
+      query = query.or(orParts.join(","));
     }
   }
 

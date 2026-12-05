@@ -12,6 +12,10 @@ import {
   formatZodError,
 } from "@/modules/masters/schemas";
 import type { ActionResult } from "@/modules/masters/types";
+import { requireProcurementRole } from "@/modules/procurement/auth";
+import { recentBatchesFilterSchema, type RecentBatchesFilter } from "@/modules/procurement/schemas";
+import { toSafeActionError } from "@/modules/shared/errors";
+import { fetchAllPages } from "@/modules/shared/pagination";
 import { itemTypeSchema, uuidSchema } from "@/types/database";
 
 import type {
@@ -25,6 +29,7 @@ import type {
   OpeningStockImportRow,
   PackagingImportRow,
   ProductImportRow,
+  RecentBatchItem,
   SupplierImportRow,
 } from "./types";
 
@@ -38,15 +43,7 @@ function normalizeKey(value: string): string {
 }
 
 function toMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-
-  if (typeof error === "string") {
-    return error;
-  }
-
-  return "Unexpected import error.";
+  return toSafeActionError(error, "Unexpected import error.");
 }
 
 function pushResult(
@@ -125,7 +122,10 @@ export async function initializeOpeningStock(
   const { data, error } = await supabase.rpc("initialize_opening_stock", parsed.data);
 
   if (error) {
-    return { data: null, error: error.message };
+    return {
+      data: null,
+      error: toSafeActionError(error, "Could not initialize the opening stock."),
+    };
   }
 
   return { data, error: null };
@@ -181,7 +181,12 @@ export async function importSuppliersBatch(
         .maybeSingle();
 
       if (existing.error) {
-        pushResult(results, rowNumber, "error", existing.error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(existing.error, "Could not check whether this supplier already exists."),
+        );
         continue;
       }
 
@@ -199,7 +204,12 @@ export async function importSuppliersBatch(
       const { error } = await supabase.from("suppliers").insert(parsed.data);
 
       if (error) {
-        pushResult(results, rowNumber, "error", error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(error, "Could not import this supplier."),
+        );
         continue;
       }
 
@@ -245,7 +255,15 @@ export async function importPackagingBatch(
           .maybeSingle();
 
         if (supplier.error) {
-          pushResult(results, rowNumber, "error", supplier.error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(
+              supplier.error,
+              "Could not resolve the default supplier for this packaging material.",
+            ),
+          );
           continue;
         }
 
@@ -291,7 +309,12 @@ export async function importPackagingBatch(
         .maybeSingle();
 
       if (existing.error) {
-        pushResult(results, rowNumber, "error", existing.error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(existing.error, "Could not check whether this packaging code already exists."),
+        );
         continue;
       }
 
@@ -309,7 +332,12 @@ export async function importPackagingBatch(
       const { error } = await supabase.from("packaging_materials").insert(parsed.data);
 
       if (error) {
-        pushResult(results, rowNumber, "error", error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(error, "Could not import this packaging material."),
+        );
         continue;
       }
 
@@ -357,7 +385,15 @@ export async function importProductsBatch(
           .maybeSingle();
 
         if (manufacturer.error) {
-          pushResult(results, rowNumber, "error", manufacturer.error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(
+              manufacturer.error,
+              "Could not resolve the default manufacturer for this product.",
+            ),
+          );
           continue;
         }
 
@@ -414,7 +450,12 @@ export async function importProductsBatch(
         .maybeSingle();
 
       if (existing.error) {
-        pushResult(results, rowNumber, "error", existing.error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(existing.error, "Could not check whether this SKU already exists."),
+        );
         continue;
       }
 
@@ -431,7 +472,15 @@ export async function importProductsBatch(
           .maybeSingle();
 
         if (existingRupyz.error) {
-          pushResult(results, rowNumber, "error", existingRupyz.error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(
+              existingRupyz.error,
+              "Could not check whether this Rupyz product id already exists.",
+            ),
+          );
           continue;
         }
 
@@ -470,7 +519,12 @@ export async function importProductsBatch(
       });
 
       if (error) {
-        pushResult(results, rowNumber, "error", error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(error, "Could not import this product."),
+        );
         continue;
       }
 
@@ -554,7 +608,15 @@ export async function importBuyersBatch(
           .maybeSingle();
 
         if (existingCustomer.error) {
-          pushResult(results, rowNumber, "error", existingCustomer.error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(
+              existingCustomer.error,
+              "Could not check whether this Rupyz customer id already exists.",
+            ),
+          );
           continue;
         }
 
@@ -571,7 +633,15 @@ export async function importBuyersBatch(
         .maybeSingle();
 
       if (existing.error) {
-        pushResult(results, rowNumber, "error", existing.error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(
+            existing.error,
+            "Could not check whether this buyer already exists.",
+          ),
+        );
         continue;
       }
 
@@ -592,7 +662,12 @@ export async function importBuyersBatch(
       const { error } = await supabase.from("buyers").insert(parsed.data);
 
       if (error) {
-        pushResult(results, rowNumber, "error", error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(error, "Could not import this buyer."),
+        );
         continue;
       }
 
@@ -648,7 +723,12 @@ export async function importOpeningStockBatch(
         .limit(2);
 
       if (locations.error) {
-        pushResult(results, rowNumber, "error", locations.error.message);
+        pushResult(
+          results,
+          rowNumber,
+          "error",
+          toSafeActionError(locations.error, "Could not look up the storage location for this row."),
+        );
         continue;
       }
 
@@ -693,7 +773,12 @@ export async function importOpeningStockBatch(
           .maybeSingle();
 
         if (product.error) {
-          pushResult(results, rowNumber, "error", product.error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(product.error, "Could not look up the product for this row."),
+          );
           continue;
         }
 
@@ -751,7 +836,12 @@ export async function importOpeningStockBatch(
           .maybeSingle();
 
         if (existingBatch.error) {
-          pushResult(results, rowNumber, "error", existingBatch.error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(existingBatch.error, "Could not look up the batch for this row."),
+          );
           continue;
         }
 
@@ -828,7 +918,15 @@ export async function importOpeningStockBatch(
           .maybeSingle();
 
         if (material.error) {
-          pushResult(results, rowNumber, "error", material.error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(
+              material.error,
+              "Could not look up the packaging material for this row.",
+            ),
+          );
           continue;
         }
 
@@ -889,7 +987,15 @@ export async function importOpeningStockBatch(
         const ledger = await ledgerQuery.maybeSingle();
 
         if (ledger.error) {
-          pushResult(results, rowNumber, "error", ledger.error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(
+              ledger.error,
+              "Could not check whether this opening stock already exists.",
+            ),
+          );
           continue;
         }
 
@@ -934,7 +1040,12 @@ export async function importOpeningStockBatch(
             "Opening stock already exists for this item/location/batch.",
           );
         } else {
-          pushResult(results, rowNumber, "error", error.message);
+          pushResult(
+            results,
+            rowNumber,
+            "error",
+            toSafeActionError(error, "Could not import this opening stock row."),
+          );
         }
         continue;
       }
@@ -950,4 +1061,215 @@ export async function importOpeningStockBatch(
   }
 
   return { data: summarise(results), error: null };
+}
+
+// ---------------------------------------------------------------------------
+// Recent opening stock — /onboarding "Recently initialized"
+// ---------------------------------------------------------------------------
+/**
+ * Newest `opening_balance` ledger entries joined with their location, item
+ * code/name and (for products) batch number / mfg / expiry / MRP.
+ *
+ * Admin / editor only. Returns `[]` (never `null`) when nothing has been
+ * initialized yet.
+ */
+export async function listRecentBatches(
+  filter: RecentBatchesFilter = {},
+): Promise<ActionResult<RecentBatchItem[]>> {
+  const parsed = recentBatchesFilterSchema.safeParse(filter);
+  if (!parsed.success) {
+    return { data: null, error: formatZodError(parsed.error) };
+  }
+
+  const supabase = await createClient();
+  const access = await requireProcurementRole(supabase, ["admin", "editor"]);
+  if (access.error) {
+    return { data: null, error: access.error };
+  }
+
+  let query = supabase
+    .from("stock_movements")
+    .select("id,item_type,item_id,batch_id,location_id,quantity_change,created_by,created_at")
+    .eq("movement_type", "opening_balance")
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(parsed.data.limit ?? 20);
+
+  if (parsed.data.location_id) {
+    query = query.eq("location_id", parsed.data.location_id);
+  }
+
+  const { data: movements, error } = await query;
+
+  if (error) {
+    return {
+      data: null,
+      error: toSafeActionError(error, "Could not load the recent opening stock entries."),
+    };
+  }
+
+  if (!movements || movements.length === 0) {
+    return { data: [], error: null };
+  }
+
+  const productIds = Array.from(
+    new Set(
+      movements.filter((row) => row.item_type === "product").map((row) => row.item_id),
+    ),
+  );
+  const packagingIds = Array.from(
+    new Set(
+      movements.filter((row) => row.item_type === "packaging").map((row) => row.item_id),
+    ),
+  );
+  const batchIds = Array.from(
+    new Set(
+      movements
+        .map((row) => row.batch_id)
+        .filter((value): value is string => typeof value === "string"),
+    ),
+  );
+  const locationIds = Array.from(new Set(movements.map((row) => row.location_id)));
+  const userIds = Array.from(
+    new Set(
+      movements
+        .map((row) => row.created_by)
+        .filter((value): value is string => typeof value === "string"),
+    ),
+  );
+
+  const productById = new Map<string, { code: string; name: string }>();
+
+  if (productIds.length > 0) {
+    const { data, error: productsError } = await supabase
+      .from("products")
+      .select("id,sku_code,name")
+      .in("id", productIds);
+
+    if (productsError) {
+      return {
+        data: null,
+        error: toSafeActionError(productsError, "Could not load the products for recent batches."),
+      };
+    }
+
+    for (const product of data ?? []) {
+      productById.set(product.id, { code: product.sku_code, name: product.name });
+    }
+  }
+
+  const packagingById = new Map<
+    string,
+    { code: string; name: string; unit_of_measure: string }
+  >();
+
+  if (packagingIds.length > 0) {
+    const { data, error: packagingError } = await supabase
+      .from("packaging_materials")
+      .select("id,packaging_code,name,unit_of_measure")
+      .in("id", packagingIds);
+
+    if (packagingError) {
+      return {
+        data: null,
+        error: toSafeActionError(
+          packagingError,
+          "Could not load the packaging materials for recent batches.",
+        ),
+      };
+    }
+
+    for (const material of data ?? []) {
+      packagingById.set(material.id, {
+        code: material.packaging_code,
+        name: material.name,
+        unit_of_measure: material.unit_of_measure,
+      });
+    }
+  }
+
+  const batchById = new Map<
+    string,
+    {
+      batch_number: string;
+      mfg_date: string | null;
+      expiry_date: string;
+      batch_mrp: number;
+    }
+  >();
+
+  if (batchIds.length > 0) {
+    const { data, error: batchesError } = await supabase
+      .from("batches")
+      .select("id,batch_number,mfg_date,expiry_date,batch_mrp")
+      .in("id", batchIds);
+
+    if (batchesError) {
+      return {
+        data: null,
+        error: toSafeActionError(batchesError, "Could not load the batches for recent batches."),
+      };
+    }
+
+    for (const batch of data ?? []) {
+      batchById.set(batch.id, batch);
+    }
+  }
+
+  const { data: locations, error: locationsError } = await supabase
+    .from("storage_locations")
+    .select("id,name")
+    .in("id", locationIds);
+
+  if (locationsError) {
+    return {
+      data: null,
+      error: toSafeActionError(
+        locationsError,
+        "Could not load the locations for recent batches.",
+      ),
+    };
+  }
+
+  const locationNameById = new Map((locations ?? []).map((row) => [row.id, row.name] as const));
+
+  const userNameById = new Map<string, string>();
+
+  if (userIds.length > 0) {
+    const { data: users } = await supabase.from("users").select("id,full_name").in("id", userIds);
+
+    for (const user of users ?? []) {
+      if (user.full_name) {
+        userNameById.set(user.id, user.full_name);
+      }
+    }
+  }
+
+  const rows: RecentBatchItem[] = movements.map((row) => {
+    const product = row.item_type === "product" ? productById.get(row.item_id) : undefined;
+    const material = row.item_type === "packaging" ? packagingById.get(row.item_id) : undefined;
+    const batch = row.batch_id ? batchById.get(row.batch_id) : undefined;
+
+    return {
+      stock_movement_id: row.id,
+      location_id: row.location_id,
+      location_name: locationNameById.get(row.location_id) ?? null,
+      item_type: row.item_type,
+      item_id: row.item_id,
+      item_code: product?.code ?? material?.code ?? null,
+      item_name: product?.name ?? material?.name ?? null,
+      unit_of_measure: material?.unit_of_measure ?? (product ? "pcs" : null),
+      batch_id: row.batch_id,
+      batch_number: batch?.batch_number ?? null,
+      mfg_date: batch?.mfg_date ?? null,
+      expiry_date: batch?.expiry_date ?? null,
+      batch_mrp: batch?.batch_mrp ?? null,
+      quantity: row.quantity_change,
+      created_by: row.created_by,
+      created_by_name: row.created_by ? (userNameById.get(row.created_by) ?? null) : null,
+      created_at: row.created_at,
+    };
+  });
+
+  return { data: rows, error: null };
 }
