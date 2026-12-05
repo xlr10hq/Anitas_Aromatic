@@ -102,6 +102,7 @@ export interface BuyingScreenProps {
   initialGrnType: PoType | "";
   initialGrnOffset: number;
   grnHasMore: boolean;
+  initialView: BuyingView;
 }
 
 export function BuyingScreen({
@@ -121,11 +122,12 @@ export function BuyingScreen({
   initialGrnType,
   initialGrnOffset,
   grnHasMore,
+  initialView,
 }: BuyingScreenProps) {
   const router = useRouter();
   const pathname = usePathname();
 
-  const [view, setView] = useState<BuyingView>("reorder");
+  const [view, setView] = useState<BuyingView>(initialView);
   const [queue, setQueue] = useState(reorderQueue);
   const [orders, setOrders] = useState(purchaseOrders);
   const [error, setError] = useState(initialError);
@@ -134,6 +136,22 @@ export function BuyingScreen({
   const [grnDrawer, setGrnDrawer] = useState<{ poId: string | null } | null>(null);
   const [poSearch, setPoSearch] = useState(initialPoSearch);
   const [poStatus, setPoStatus] = useState<PoStatus | "">(initialPoStatus);
+
+  useEffect(() => setView(initialView), [initialView]);
+
+  function changeView(next: BuyingView): void {
+    setView(next);
+    const params = new URLSearchParams(window.location.search);
+
+    if (next === "reorder") {
+      params.delete("view");
+    } else {
+      params.set("view", next);
+    }
+
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }
 
   // Server-load errors follow the latest props, so a failed search replaces the
   // empty-table message and a successful retry clears the banner.
@@ -182,6 +200,7 @@ export function BuyingScreen({
 
   const ordersTruncated = orders.length >= PO_PAGE_LIMIT;
   const hasPoFilters = Boolean(poSearch.trim() || poStatus);
+  const grnViewLoading = view === "grns" && initialView !== "grns";
 
   const reorderColumns: DataTableColumn<ReorderQueueItem>[] = [
     {
@@ -481,7 +500,10 @@ export function BuyingScreen({
           },
           {
             id: "grns" as const,
-            label: `GRN History (${grns.length}${grnHasMore ? "+" : ""})`,
+            label:
+              view === "grns" || grns.length > 0
+                ? `GRN History (${grns.length}${grnHasMore ? "+" : ""})`
+                : "GRN History",
           },
         ].map((tab) => {
           const isActive = view === tab.id;
@@ -491,7 +513,7 @@ export function BuyingScreen({
               key={tab.id}
               type="button"
               aria-pressed={isActive}
-              onClick={() => setView(tab.id)}
+              onClick={() => changeView(tab.id)}
               className={cx(
                 "whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors",
                 isActive
@@ -688,6 +710,14 @@ export function BuyingScreen({
               }
             />
           </div>
+        </div>
+      ) : grnViewLoading ? (
+        <div
+          className="rounded-card border border-hairline bg-surface px-5 py-8 text-center"
+          aria-busy="true"
+        >
+          <div className="mx-auto h-3 w-40 animate-pulse rounded bg-canvas motion-reduce:animate-none" />
+          <p className="mt-2 text-[12px] text-muted">Loading GRN history…</p>
         </div>
       ) : (
         <GrnHistoryPanel

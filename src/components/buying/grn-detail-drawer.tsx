@@ -251,7 +251,14 @@ export function GrnDetailDrawer({ open, grnId, onClose }: GrnDetailDrawerProps) 
                         <td className="tnum px-3 py-2 text-end font-medium text-ink">
                           {deduction.total_deducted_qty}
                         </td>
-                        <td className="tnum px-3 py-2 text-end text-[10px] text-muted">
+                        <td
+                          className="tnum px-3 py-2 text-end text-[10px] text-muted"
+                          title={
+                            [deduction.used_movement_id, deduction.wastage_movement_id]
+                              .filter(Boolean)
+                              .join(" / ") || undefined
+                          }
+                        >
                           {deduction.used_movement_id
                             ? `${deduction.used_movement_id.slice(0, 8)}…`
                             : "—"}

@@ -30,8 +30,9 @@
 - `LogGrnDrawer` is shared by Buying (row/detail actions, GRN tab) and the sidebar Quick Receive button (admin/editor only). It locks the form with `<fieldset disabled={pending}>` and requires the explicit Gate 2 confirmation checkbox before posting.
 - The live preview calls `previewGrnImpact()` with a 300 ms debounce and only sends lines with good/damaged quantities. It shows the destination stock delta, factory packaging used/wastage/projected/shortage, and the projected PO status (`partially_received` / `closed`).
 - Product lines require batch number, expiry date and batch MRP (defaulted from the product MRP); packaging lines hide batch fields and packaging wastage because the RPC rejects them.
-- `submitGrn()` may commit the RPC and still return `detail_error`; the drawer treats that as success, never allows a resubmit, and points to GRN History for the audit.
-- GRN History uses server search (`gq`), type filter (`gtype`) and offset paging (`goffset`) with `GRN_PAGE_SIZE`; the DataTable remounts on applied filters. The list API has no batch summary yet (ticket), so batch numbers/expiry live in the audit drawer.
+- `submitGrn()` may commit the RPC and still return `detail_error`; the drawer treats that as success, never allows a resubmit, and points to GRN History for the audit. A thrown transport error is treated as an **uncertain commit**: retry stays disabled until the operator confirms in GRN History that the delivery was not already logged.
+- Packaging wastage is blocked when a line has 0 received and 0 damaged units; the live preview shows the same warning.
+- GRN History is fetched only when its URL-backed tab (`?view=grns`) is active, so Purchase Orders and Reorder Queue never wait on `listGrns`. GRN History uses server search (`gq`), type filter (`gtype`) and offset paging (`goffset`) with `GRN_PAGE_SIZE`; the DataTable remounts on applied filters. The list API has no batch summary yet (ticket), so batch numbers/expiry live in the audit drawer.
 
 **Sprint 4 (Packaging Transfers & Purchase Orders) contract notes**
 - `/inventory` is readable by every role (`listFactoryPackagingBalances` masks supplier names for viewers); transfers are admin/editor only. `/buying` is admin/editor only — viewers get `MastersAccessRestricted`.

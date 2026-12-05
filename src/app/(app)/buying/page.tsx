@@ -60,12 +60,17 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
   const rawGrnOffset = Number(firstValue(params.goffset));
   const grnOffset =
     Number.isInteger(rawGrnOffset) && rawGrnOffset >= 0 ? rawGrnOffset : 0;
+  const rawView = firstValue(params.view);
+  const view =
+    rawView === "orders" || rawView === "grns" || rawView === "reorder"
+      ? rawView
+      : "reorder";
 
   const access = await getMastersAccess();
   const canRead = access.role === "admin" || access.role === "editor";
   const canManage = access.canManage;
 
-  const [reorderResult, ordersResult, grnsResult] = await Promise.all([
+  const [reorderResult, ordersResult] = await Promise.all([
     canRead
       ? getReorderQueue({ item_type: "product", limit: PO_PAGE_LIMIT }).catch(
           (): ActionResult<ReorderQueueItem[]> => ({ data: null, error: REORDER_FALLBACK }),
@@ -80,8 +85,13 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
           (): ActionResult<PurchaseOrderListItem[]> => ({ data: null, error: ORDERS_FALLBACK }),
         )
       : Promise.resolve<ActionResult<PurchaseOrderListItem[]>>({ data: [], error: null }),
-    canRead
-      ? listGrns({
+  ]);
+
+  // GRN history is fetched only for its own tab so PO/reorder views never wait
+  // on it. The tab is URL-backed (`?view=grns`), so a direct load still works.
+  const grnsResult: ActionResult<GrnListItem[]> =
+    canRead && view === "grns"
+      ? await listGrns({
           ...(grnSearch ? { search: grnSearch } : {}),
           ...(grnType ? { po_type: grnType } : {}),
           limit: GRN_PAGE_SIZE + 1,
@@ -89,8 +99,7 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
         }).catch(
           (): ActionResult<GrnListItem[]> => ({ data: null, error: GRNS_FALLBACK }),
         )
-      : Promise.resolve<ActionResult<GrnListItem[]>>({ data: [], error: null }),
-  ]);
+      : { data: [], error: null };
 
   const grnRows = (grnsResult.data ?? []).slice(0, GRN_PAGE_SIZE);
   const grnHasMore = (grnsResult.data?.length ?? 0) > GRN_PAGE_SIZE;
@@ -152,6 +161,7 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
       initialGrnType={grnType ?? ""}
       initialGrnOffset={grnOffset}
       grnHasMore={grnHasMore}
+      initialView={view}
     />
   );
 }

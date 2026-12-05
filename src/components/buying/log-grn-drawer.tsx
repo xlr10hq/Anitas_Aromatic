@@ -156,6 +156,9 @@ export function LogGrnDrawer({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [lineErrors, setLineErrors] = useState<Record<string, string>>({});
   const [submitted, setSubmitted] = useState<SubmitGrnResult | null>(null);
+  const [uncertainCommit, setUncertainCommit] = useState(false);
+  const [reconcileConfirmed, setReconcileConfirmed] = useState(false);
+  const [productLookupError, setProductLookupError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
 
@@ -177,6 +180,9 @@ export function LogGrnDrawer({
     setFieldErrors({});
     setLineErrors({});
     setGate2(false);
+    setUncertainCommit(false);
+    setReconcileConfirmed(false);
+    setProductLookupError(null);
     setReceivedDate(todayIso());
     setInvoiceNumber("");
     setNotes("");
@@ -208,6 +214,17 @@ export function LogGrnDrawer({
           setEligible([]);
         } else {
           setEligible(ordersResult.data);
+        }
+
+        if (productsResult.error) {
+          setProductLookupError(
+            formatMasterError(
+              productsResult.error,
+              "Could not load product MRP defaults.",
+            ),
+          );
+        } else {
+          setProductLookupError(null);
         }
 
         if (productsResult.data) {
@@ -362,6 +379,11 @@ export function LogGrnDrawer({
       errors.gate2 = "Confirm the physical count before posting this GRN.";
     }
 
+    if (uncertainCommit && !reconcileConfirmed) {
+      errors.reconcile =
+        "Verify in GRN History that this delivery was not already logged before retrying.";
+    }
+
     for (const [index, line] of lines.entries()) {
       const received = numeric(line.received_qty);
       const damaged = numeric(line.damaged_qty);
@@ -374,6 +396,9 @@ export function LogGrnDrawer({
       }
 
       if (received + damaged <= 0) {
+        if (wastage > 0) {
+          rowErrors[line.key] = `${label}: packaging wastage cannot be recorded with 0 received and 0 damaged units — enter received/damaged units or set wastage to 0.`;
+        }
         continue;
       }
 
@@ -487,6 +512,8 @@ export function LogGrnDrawer({
         return;
       }
 
+      setUncertainCommit(false);
+      setReconcileConfirmed(false);
       setSubmitted(result.data);
       router.refresh();
       onSubmitted?.(result.data);
@@ -495,7 +522,14 @@ export function LogGrnDrawer({
         return;
       }
 
-      setError(formatMasterError(cause, "Could not post the goods receipt note."));
+      const detail = formatMasterError(cause, "");
+      setUncertainCommit(true);
+      setReconcileConfirmed(false);
+      setError(
+        `The receipt status is uncertain — the server may already have posted it. Check GRN History before retrying.${
+          detail ? ` ${detail}` : ""
+        }`,
+      );
     } finally {
       if (mountedRef.current) {
         setPending(false);
@@ -504,6 +538,11 @@ export function LogGrnDrawer({
   }
 
   const hasShortage = preview?.has_shortage ?? false;
+  const wastageOnlyLines = lines.filter(
+    (line) =>
+      numeric(line.packaging_wastage_qty) > 0 &&
+      numeric(line.received_qty) + numeric(line.damaged_qty) === 0,
+  );
 
   return (
     <SlideOverDrawer
@@ -542,7 +581,12 @@ export function LogGrnDrawer({
               type="submit"
               form={formId}
               leadingIcon={ClipboardCheckIcon}
-              disabled={pending || poolsLoading || !gate2}
+              disabled={
+                pending ||
+                poolsLoading ||
+                !gate2 ||
+                (uncertainCommit && !reconcileConfirmed)
+              }
             >
               {pending ? "Posting…" : "Post GRN"}
             </Button>
@@ -620,6 +664,8 @@ export function LogGrnDrawer({
                     setSelectedPoId(event.target.value);
                     setSubmitted(null);
                     setGate2(false);
+                    setUncertainCommit(false);
+                    setReconcileConfirmed(false);
                     setPreview(null);
                   }}
                 >
@@ -643,6 +689,12 @@ export function LogGrnDrawer({
                 <InlineNotice tone="warning" title="This purchase order is not receivable">
                   Only sent or partially received orders can be received. Mark the PO as sent
                   first, then reopen this drawer.
+                </InlineNotice>
+              ) : null}
+
+              {productLookupError ? (
+                <InlineNotice tone="warning" title="Product MRP lookup unavailable">
+                  {productLookupError} Enter each batch MRP manually.
                 </InlineNotice>
               ) : null}
 
@@ -901,6 +953,20 @@ export function LogGrnDrawer({
               title="Live stock & packaging deduction preview"
               description="Read-only projection from the receiving action. Nothing is written until the GRN is posted."
             >
+              {wastageOnlyLines.length > 0 ? (
+                <InlineNotice
+                  tone="critical"
+                  title="Packaging wastage needs received or damaged units"
+                >
+                  {wastageOnlyLines
+                    .map((line) => line.item_code ?? line.item_name ?? "A line")
+                    .join(", ")}{" "}
+                  {wastageOnlyLines.length === 1 ? "has" : "have"} packaging wastage but 0
+                  received and 0 damaged units. Enter received/damaged units or set wastage to 0
+                  before posting.
+                </InlineNotice>
+              ) : null}
+
               {previewLoading ? (
                 <InlineNotice tone="neutral" title="Calculating the receipt impact…">
                   Comparing the quantities with destination stock and factory packaging.
@@ -1072,9 +1138,30 @@ export function LogGrnDrawer({
                 {preview?.delivery_location_name ?? "the destination"}, deducts packaging from
                 the manufacturer factory, and advances the purchase order. This cannot be undone
                 — corrections are made with a later Gate 3 adjustment. If the connection drops
-                while posting, check GRN History before retrying. If the connection drops
                 while posting, check GRN History before retrying.
               </InlineNotice>
+
+              {uncertainCommit ? (
+                <div className="space-y-2 rounded-control border border-status-critical-line bg-status-critical-soft/40 p-3">
+                  <InlineNotice tone="critical" title="Receipt status uncertain">
+                    The last attempt may have committed the GRN even though the response was
+                    lost. Open GRN History and confirm this delivery is not already logged before
+                    retrying.
+                  </InlineNotice>
+                  <ToggleField
+                    id={`${formId}-reconcile`}
+                    label="I verified this delivery is not already in GRN History"
+                    description="Required before a retry after an ambiguous network failure."
+                    checked={reconcileConfirmed}
+                    onCheckedChange={setReconcileConfirmed}
+                  />
+                  {fieldErrors.reconcile ? (
+                    <p className="text-[11px] leading-5 text-status-critical">
+                      {fieldErrors.reconcile}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
 
               <ToggleField
                 id={`${formId}-gate2`}
