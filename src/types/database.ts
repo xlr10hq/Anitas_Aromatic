@@ -1,7 +1,7 @@
 /**
- * Database contract for Sprint 0–5.
+ * Database contract for Sprint 0–7.
  *
- * Hand-written to mirror `supabase/migrations/0001` – `0012`. Regenerate with
+ * Hand-written to mirror `supabase/migrations/0001` – `0016`. Regenerate with
  * `supabase gen types typescript` once the CLI is wired to the testing project,
  * then keep the exported aliases below in sync.
  */
@@ -56,6 +56,15 @@ export const STOCK_ADJUSTMENT_REASONS = [
   "physical_count_shortage",
   "physical_count_surplus",
 ] as const;
+export const ORDER_CHANNELS = [
+  "in_house",
+  "rupyz",
+  "distributor_direct",
+  "shopify",
+  "amazon",
+  "flipkart",
+] as const;
+export const ORDER_STATUSES = ["pending", "dispatched", "cancelled"] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];
 export type LocationType = (typeof LOCATION_TYPES)[number];
@@ -70,6 +79,8 @@ export type OfferType = (typeof OFFER_TYPES)[number];
 export type PoType = (typeof PO_TYPES)[number];
 export type PoStatus = (typeof PO_STATUSES)[number];
 export type StockAdjustmentReason = (typeof STOCK_ADJUSTMENT_REASONS)[number];
+export type OrderChannel = (typeof ORDER_CHANNELS)[number];
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 // ---------------------------------------------------------------------------
 // Row / Insert / Update types
@@ -591,6 +602,161 @@ export type StockAdjustmentInsert = {
   created_at?: string;
 };
 
+// ---------------------------------------------------------------------------
+// Orders & channel SKU mappings (Sprint 7)
+// Orders / order_items / order_dispatch_allocations are RPC-written only.
+// ---------------------------------------------------------------------------
+export type ChannelSkuMappingRow = {
+  id: string;
+  channel: OrderChannel;
+  external_sku: string;
+  external_listing_id: string | null;
+  product_id: string;
+  pack_multiplier: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChannelSkuMappingInsert = {
+  id?: string;
+  channel: OrderChannel;
+  external_sku: string;
+  external_listing_id?: string | null;
+  product_id: string;
+  pack_multiplier?: number;
+  is_active?: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type ChannelSkuMappingUpdate = Partial<ChannelSkuMappingInsert>;
+
+export type OrderRow = {
+  id: string;
+  order_number: string;
+  channel: OrderChannel;
+  external_order_id: string | null;
+  external_shipment_id: string | null;
+  buyer_id: string;
+  fulfilled_from_location_id: string;
+  order_date: string;
+  status: OrderStatus;
+  buyer_discount_pct: number;
+  customer_name: string | null;
+  shipping_city: string | null;
+  awb_number: string | null;
+  notes: string | null;
+  gross_amount: number;
+  discount_amount: number;
+  net_amount: number;
+  created_by: string;
+  dispatched_by: string | null;
+  dispatched_at: string | null;
+  cancelled_by: string | null;
+  cancelled_at: string | null;
+  cancellation_reason: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type OrderInsert = {
+  id?: string;
+  order_number?: string;
+  channel?: OrderChannel;
+  external_order_id?: string | null;
+  external_shipment_id?: string | null;
+  buyer_id: string;
+  fulfilled_from_location_id: string;
+  order_date?: string;
+  status?: OrderStatus;
+  buyer_discount_pct?: number;
+  customer_name?: string | null;
+  shipping_city?: string | null;
+  awb_number?: string | null;
+  notes?: string | null;
+  gross_amount?: number;
+  discount_amount?: number;
+  net_amount?: number;
+  created_by: string;
+  dispatched_by?: string | null;
+  dispatched_at?: string | null;
+  cancelled_by?: string | null;
+  cancelled_at?: string | null;
+  cancellation_reason?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type OrderUpdate = Partial<OrderInsert>;
+
+export type OrderItemRow = {
+  id: string;
+  order_id: string;
+  product_id: string;
+  applied_offer_id: string | null;
+  billed_quantity: number;
+  free_quantity: number;
+  /** Generated (`billed_quantity + free_quantity`) — read-only. */
+  total_quantity: number;
+  unit_mrp: number;
+  base_discount_pct: number;
+  extra_discount_pct: number;
+  final_discount_pct: number;
+  /** Generated — read-only. */
+  line_gross: number;
+  line_discount: number;
+  line_net: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Generated columns (`total_quantity`, line amounts) are intentionally absent. */
+export type OrderItemInsert = {
+  id?: string;
+  order_id: string;
+  product_id: string;
+  applied_offer_id?: string | null;
+  billed_quantity: number;
+  free_quantity?: number;
+  unit_mrp: number;
+  base_discount_pct?: number;
+  extra_discount_pct?: number;
+  final_discount_pct?: number;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type OrderItemUpdate = Partial<OrderItemInsert>;
+
+export type OrderDispatchAllocationRow = {
+  id: string;
+  order_id: string;
+  order_item_id: string;
+  item_type: ItemType;
+  item_id: string;
+  batch_id: string | null;
+  batch_mrp: number | null;
+  quantity_dispatched: number;
+  stock_movement_id: string;
+  created_at: string;
+};
+
+export type OrderDispatchAllocationInsert = {
+  id?: string;
+  order_id: string;
+  order_item_id: string;
+  item_type: ItemType;
+  item_id: string;
+  batch_id?: string | null;
+  batch_mrp?: number | null;
+  quantity_dispatched: number;
+  stock_movement_id: string;
+  created_at?: string;
+};
+
+/** Append-only: no Update type is exposed on purpose. */
+
 
 export type BatchRow = {
   id: string;
@@ -815,6 +981,67 @@ export type AdjustStockManuallyResult = {
   adjustment_number: string;
   quantity_change: number;
   stock_movement_id: string | null;
+};
+
+// ---------------------------------------------------------------------------
+// Sprint 7 RPC argument types
+// ---------------------------------------------------------------------------
+export type CreateOrderItemInput = {
+  product_id: string;
+  billed_quantity: number;
+  free_quantity?: number;
+  unit_mrp?: number | null;
+  applied_offer_id?: string | null;
+  extra_discount_pct?: number | null;
+  final_discount_pct?: number | null;
+};
+
+export type CreateOrderWithItemsArgs = {
+  p_channel: OrderChannel;
+  p_buyer_id: string;
+  p_fulfilled_from_location_id: string;
+  p_order_date?: string;
+  p_external_order_id?: string | null;
+  p_external_shipment_id?: string | null;
+  p_customer_name?: string | null;
+  p_shipping_city?: string | null;
+  p_awb_number?: string | null;
+  p_notes?: string | null;
+  p_items?: CreateOrderItemInput[];
+};
+
+export type CreateOrderWithItemsResult = {
+  order_id: string;
+  order_number: string;
+};
+
+export type CancelOrderArgs = {
+  p_order_id: string;
+  p_reason: string;
+};
+
+export type GetFefoSuggestedBatchesArgs = {
+  p_order_id: string;
+};
+
+export type DispatchOrderBatchInput = {
+  order_item_id: string;
+  product_id: string;
+  batch_id: string;
+  quantity: number;
+};
+
+export type DispatchOrderArgs = {
+  p_order_id: string;
+  p_allocations?: DispatchOrderBatchInput[] | null;
+  p_awb_number?: string | null;
+  p_notes?: string | null;
+};
+
+export type DispatchOrderResult = {
+  order_id: string;
+  order_number: string;
+  dispatched_at: string;
 };
 
 
@@ -1170,6 +1397,104 @@ export type Database = {
           },
         ];
       };
+      channel_sku_mappings: {
+        Row: ChannelSkuMappingRow;
+        Insert: ChannelSkuMappingInsert;
+        Update: ChannelSkuMappingUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "channel_sku_mappings_product_id_fkey";
+            columns: ["product_id"];
+            isOneToOne: false;
+            referencedRelation: "products";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      orders: {
+        Row: OrderRow;
+        Insert: OrderInsert;
+        Update: OrderUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "orders_buyer_id_fkey";
+            columns: ["buyer_id"];
+            isOneToOne: false;
+            referencedRelation: "buyers";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "orders_fulfilled_from_location_id_fkey";
+            columns: ["fulfilled_from_location_id"];
+            isOneToOne: false;
+            referencedRelation: "storage_locations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "orders_created_by_fkey";
+            columns: ["created_by"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      order_items: {
+        Row: OrderItemRow;
+        Insert: OrderItemInsert;
+        Update: OrderItemUpdate;
+        Relationships: [
+          {
+            foreignKeyName: "order_items_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "order_items_product_id_fkey";
+            columns: ["product_id"];
+            isOneToOne: false;
+            referencedRelation: "products";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "order_items_applied_offer_id_fkey";
+            columns: ["applied_offer_id"];
+            isOneToOne: false;
+            referencedRelation: "offers";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      order_dispatch_allocations: {
+        Row: OrderDispatchAllocationRow;
+        Insert: OrderDispatchAllocationInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "order_dispatch_allocations_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "order_dispatch_allocations_order_item_id_fkey";
+            columns: ["order_item_id"];
+            isOneToOne: false;
+            referencedRelation: "order_items";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "order_dispatch_allocations_batch_id_fkey";
+            columns: ["batch_id"];
+            isOneToOne: false;
+            referencedRelation: "batches";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1268,6 +1593,22 @@ export type Database = {
         Args: AdjustStockManuallyArgs;
         Returns: AdjustStockManuallyResult[];
       };
+      create_order_with_items: {
+        Args: CreateOrderWithItemsArgs;
+        Returns: CreateOrderWithItemsResult[];
+      };
+      cancel_order: {
+        Args: CancelOrderArgs;
+        Returns: OrderRow;
+      };
+      get_fefo_suggested_batches: {
+        Args: GetFefoSuggestedBatchesArgs;
+        Returns: Record<string, unknown>;
+      };
+      dispatch_order: {
+        Args: DispatchOrderArgs;
+        Returns: DispatchOrderResult[];
+      };
     };
     Enums: {
       user_role: UserRole;
@@ -1283,6 +1624,8 @@ export type Database = {
       po_type: PoType;
       po_status: PoStatus;
       stock_adjustment_reason: StockAdjustmentReason;
+      order_channel: OrderChannel;
+      order_status: OrderStatus;
     };
     CompositeTypes: {
       [_ in never]: never;
@@ -1310,6 +1653,8 @@ export const offerTypeSchema = z.enum(OFFER_TYPES);
 export const poTypeSchema = z.enum(PO_TYPES);
 export const poStatusSchema = z.enum(PO_STATUSES);
 export const stockAdjustmentReasonSchema = z.enum(STOCK_ADJUSTMENT_REASONS);
+export const orderChannelSchema = z.enum(ORDER_CHANNELS);
+export const orderStatusSchema = z.enum(ORDER_STATUSES);
 
 export const uuidSchema = z.uuid("Must be a valid UUID");
 
