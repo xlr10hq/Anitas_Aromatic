@@ -12,6 +12,7 @@ import {
 import { useRouter } from "next/navigation";
 import {
   AddIcon,
+  ClipboardCheckIcon,
   DownloadMinimalisticIcon,
   TrashBinMinimalisticIcon,
 } from "@solar-icons/react/linear";
@@ -86,6 +87,8 @@ export interface PurchaseOrderDrawerProps {
   onSaved: (detail: PurchaseOrderDetail) => void;
   onChanged: (detail: PurchaseOrderDetail) => void;
   onDeleted: (id: string) => void;
+  /** Opens the Gate 2 GRN drawer for a sent / partially received order. */
+  onReceive?: (poId: string) => void;
 }
 
 type LineDraft = {
@@ -191,6 +194,7 @@ export function PurchaseOrderDrawer({
   onSaved,
   onChanged,
   onDeleted,
+  onReceive,
 }: PurchaseOrderDrawerProps) {
   const formId = useId();
   const router = useRouter();
@@ -1274,6 +1278,17 @@ export function PurchaseOrderDrawer({
                   disabled={pending || actionPending !== null}
                 >
                   Edit draft
+                </Button>
+              ) : null}
+              {onReceive &&
+              (detail.status === "sent" || detail.status === "partially_received") ? (
+                <Button
+                  size="sm"
+                  leadingIcon={ClipboardCheckIcon}
+                  onClick={() => onReceive(detail.id)}
+                  disabled={pending || actionPending !== null}
+                >
+                  Log GRN / Receive Stock
                 </Button>
               ) : null}
               <Button

@@ -1,15 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ClipboardListIcon } from "@solar-icons/react/bold-duotone";
 import {
   AddIcon,
   BoxMinimalisticIcon,
+  ClipboardAddIcon,
   MagnifierSlashIcon,
   PenIcon,
 } from "@solar-icons/react/linear";
 
+import { GrnHistoryPanel } from "@/components/buying/grn-history-panel";
+import { LogGrnDrawer } from "@/components/buying/log-grn-drawer";
 import { MastersAccessRestricted } from "@/components/masters/access-restricted";
 import { MasterBadge } from "@/components/masters/badges";
 import {
@@ -33,18 +36,20 @@ import {
   PO_TYPE_LABELS,
 } from "@/lib/procurement";
 import type {
+  GrnListItem,
   PurchaseOrderDetail,
   PurchaseOrderListItem,
   ReorderQueueItem,
+  SubmitGrnResult,
 } from "@/modules/procurement/types";
 import type {
   PackagingMaterialListItem,
   ProductListItem,
   SupplierListItem,
 } from "@/modules/masters/types";
-import type { PoStatus, StorageLocationRow } from "@/types/database";
+import type { PoStatus, PoType, StorageLocationRow } from "@/types/database";
 
-type BuyingView = "reorder" | "orders";
+type BuyingView = "reorder" | "orders" | "grns";
 
 type DrawerState =
   | { mode: "create"; prefill: PurchaseOrderPrefill | null }
@@ -81,6 +86,7 @@ function buildPoQuery(search: string, status: PoStatus | ""): string {
 export interface BuyingScreenProps {
   reorderQueue: ReorderQueueItem[];
   purchaseOrders: PurchaseOrderListItem[];
+  grns: GrnListItem[];
   manufacturers: SupplierListItem[];
   products: ProductListItem[];
   packagingMaterials: PackagingMaterialListItem[];
@@ -91,11 +97,18 @@ export interface BuyingScreenProps {
   /** Applied server-side filters so older POs are reachable. */
   initialPoSearch: string;
   initialPoStatus: PoStatus | "";
+  /** Applied server-side GRN filters/offset. */
+  initialGrnSearch: string;
+  initialGrnType: PoType | "";
+  initialGrnOffset: number;
+  grnHasMore: boolean;
+  initialView: BuyingView;
 }
 
 export function BuyingScreen({
   reorderQueue,
   purchaseOrders,
+  grns,
   manufacturers,
   products,
   packagingMaterials,
@@ -105,22 +118,40 @@ export function BuyingScreen({
   initialError,
   initialPoSearch,
   initialPoStatus,
+  initialGrnSearch,
+  initialGrnType,
+  initialGrnOffset,
+  grnHasMore,
+  initialView,
 }: BuyingScreenProps) {
   const router = useRouter();
   const pathname = usePathname();
 
-  const [view, setView] = useState<BuyingView>("reorder");
+  const [view, setView] = useState<BuyingView>(initialView);
   const [queue, setQueue] = useState(reorderQueue);
   const [orders, setOrders] = useState(purchaseOrders);
   const [error, setError] = useState(initialError);
   const [notice, setNotice] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerState>(null);
+  const [grnDrawer, setGrnDrawer] = useState<{ poId: string | null } | null>(null);
   const [poSearch, setPoSearch] = useState(initialPoSearch);
   const [poStatus, setPoStatus] = useState<PoStatus | "">(initialPoStatus);
 
-  const lastQueryRef = useRef(
-    buildPoQuery(initialPoSearch, initialPoStatus),
-  );
+  useEffect(() => setView(initialView), [initialView]);
+
+  function changeView(next: BuyingView): void {
+    setView(next);
+    const params = new URLSearchParams(window.location.search);
+
+    if (next === "reorder") {
+      params.delete("view");
+    } else {
+      params.set("view", next);
+    }
+
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }
 
   // Server-load errors follow the latest props, so a failed search replaces the
   // empty-table message and a successful retry clears the banner.
@@ -135,26 +166,41 @@ export function BuyingScreen({
   useEffect(() => {
     setPoSearch(initialPoSearch);
     setPoStatus(initialPoStatus);
-    lastQueryRef.current = buildPoQuery(initialPoSearch, initialPoStatus);
   }, [initialPoSearch, initialPoStatus]);
 
-  // Debounced URL sync: search and status filter the backend list, not just the
-  // newest 500 rows held in memory.
+  // Debounced URL sync: search and status filter the backend list. Only the PO
+  // params are replaced; the GRN filters (`gq`/`gtype`/`goffset`) are preserved.
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const next = buildPoQuery(poSearch, poStatus);
+    const next = buildPoQuery(poSearch, poStatus);
+    const applied = buildPoQuery(initialPoSearch, initialPoStatus);
 
-      if (next !== lastQueryRef.current) {
-        lastQueryRef.current = next;
-        router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
+    if (next === applied) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams(window.location.search);
+      params.delete("q");
+      params.delete("status");
+
+      if (poSearch.trim()) {
+        params.set("q", poSearch.trim());
       }
+
+      if (poStatus) {
+        params.set("status", poStatus);
+      }
+
+      const query = params.toString();
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
     }, 350);
 
     return () => window.clearTimeout(timer);
-  }, [poSearch, poStatus, pathname, router]);
+  }, [poSearch, poStatus, initialPoSearch, initialPoStatus, pathname, router]);
 
   const ordersTruncated = orders.length >= PO_PAGE_LIMIT;
   const hasPoFilters = Boolean(poSearch.trim() || poStatus);
+  const grnViewLoading = view === "grns" && initialView !== "grns";
 
   const reorderColumns: DataTableColumn<ReorderQueueItem>[] = [
     {
@@ -332,6 +378,18 @@ export function BuyingScreen({
       align: "end",
       cell: (row) => (
         <div className="flex items-center justify-end gap-1">
+          {row.status === "sent" || row.status === "partially_received" ? (
+            <button
+              type="button"
+              onClick={() => {
+                setNotice(null);
+                setGrnDrawer({ poId: row.id });
+              }}
+              className="rounded-lg px-2 py-1 text-[11px] font-medium text-muted transition-colors hover:bg-canvas hover:text-ink"
+            >
+              Receive
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => {
@@ -399,17 +457,31 @@ export function BuyingScreen({
         title="Buying & POs"
         description="Reorder pressure, finished-goods purchase orders and the manual admin approval gate before release."
         actions={
-          canManage ? (
-            <Button
-              leadingIcon={AddIcon}
-              onClick={() => {
-                setNotice(null);
-                setDrawer({ mode: "create", prefill: null });
-              }}
-            >
-              Create PO
-            </Button>
-          ) : null
+          <>
+            {canRead ? (
+              <Button
+                variant="secondary"
+                leadingIcon={ClipboardAddIcon}
+                onClick={() => {
+                  setNotice(null);
+                  setGrnDrawer({ poId: null });
+                }}
+              >
+                Log GRN
+              </Button>
+            ) : null}
+            {canManage ? (
+              <Button
+                leadingIcon={AddIcon}
+                onClick={() => {
+                  setNotice(null);
+                  setDrawer({ mode: "create", prefill: null });
+                }}
+              >
+                Create PO
+              </Button>
+            ) : null}
+          </>
         }
       />
 
@@ -426,6 +498,13 @@ export function BuyingScreen({
               ? `Purchase Orders (${PO_PAGE_LIMIT}+)`
               : `Purchase Orders (${orders.length})`,
           },
+          {
+            id: "grns" as const,
+            label:
+              view === "grns" || grns.length > 0
+                ? `GRN History (${grns.length}${grnHasMore ? "+" : ""})`
+                : "GRN History",
+          },
         ].map((tab) => {
           const isActive = view === tab.id;
 
@@ -434,7 +513,7 @@ export function BuyingScreen({
               key={tab.id}
               type="button"
               aria-pressed={isActive}
-              onClick={() => setView(tab.id)}
+              onClick={() => changeView(tab.id)}
               className={cx(
                 "whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors",
                 isActive
@@ -491,7 +570,7 @@ export function BuyingScreen({
             )
           }
         />
-      ) : (
+      ) : view === "orders" ? (
         <div className="space-y-3">
           <section
             aria-label="Purchase order filters"
@@ -501,7 +580,7 @@ export function BuyingScreen({
               <TextInput
                 value={poSearch}
                 onChange={(event) => setPoSearch(event.target.value)}
-                placeholder="Search PO number or notes"
+                placeholder="Search PO number, supplier or notes"
                 aria-label="Search purchase orders"
                 maxLength={200}
                 className="h-9 min-w-[220px] flex-1"
@@ -568,8 +647,7 @@ export function BuyingScreen({
 
           {ordersTruncated ? (
             <InlineNotice tone="warning" title={`Showing the newest ${PO_PAGE_LIMIT} matches`}>
-              Narrow the search or pick a status to reach older purchase orders. Offset/cursor
-              pagination is logged as a backend request.
+              Narrow the search or pick a status to reach older purchase orders.
             </InlineNotice>
           ) : null}
 
@@ -633,6 +711,25 @@ export function BuyingScreen({
             />
           </div>
         </div>
+      ) : grnViewLoading ? (
+        <div
+          className="rounded-card border border-hairline bg-surface px-5 py-8 text-center"
+          aria-busy="true"
+        >
+          <div className="mx-auto h-3 w-40 animate-pulse rounded bg-canvas motion-reduce:animate-none" />
+          <p className="mt-2 text-[12px] text-muted">Loading GRN history…</p>
+        </div>
+      ) : (
+        <GrnHistoryPanel
+          grns={grns}
+          initialSearch={initialGrnSearch}
+          initialType={initialGrnType}
+          initialOffset={initialGrnOffset}
+          hasMore={grnHasMore}
+          canReceive={canRead}
+          error={error}
+          onLogGrn={() => setGrnDrawer({ poId: null })}
+        />
       )}
 
       {drawer ? (
@@ -651,6 +748,31 @@ export function BuyingScreen({
           onSaved={handleSaved}
           onChanged={handleChanged}
           onDeleted={handleDeleted}
+          onReceive={
+            canRead
+              ? (poId) => {
+                  setDrawer(null);
+                  setNotice(null);
+                  setGrnDrawer({ poId });
+                }
+              : undefined
+          }
+        />
+      ) : null}
+
+      {grnDrawer ? (
+        <LogGrnDrawer
+          key={`grn-${grnDrawer.poId ?? "new"}`}
+          open
+          initialPoId={grnDrawer.poId}
+          onClose={() => setGrnDrawer(null)}
+          onSubmitted={(result) => {
+            setNotice(
+              `GRN ${result.grn_number} posted · PO is now ${
+                PO_STATUS_LABELS[result.po_status]
+              }.`,
+            );
+          }}
         />
       ) : null}
     </div>

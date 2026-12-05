@@ -11,7 +11,7 @@
 | `/login` | `src/app/login/page.tsx` | **Live** — Supabase password sign-in, `safe-next-path` redirect |
 | `/dashboard` | `src/app/(app)/dashboard/page.tsx` | Static shell (module cards + status key); no live data |
 | `/inventory` | `src/app/(app)/inventory/page.tsx` | **Live** — `listFactoryPackagingBalances` grouped by factory, material search, shortage/low-stock filters, `Healthy`/`Low Stock`/`Shortage` pills; admin/editor "Send Packaging to Factory" drawer wired to `transferPackagingToFactory` |
-| `/buying` | `src/app/(app)/buying/page.tsx` | **Live (admin/editor)** — `getReorderQueue` (products) with one-click Generate PO; `listPurchaseOrders` with server-backed search/status filters via URL params (500-match cap); PO drawer with line editor, debounced `checkFactoryPackagingSufficiency` warning, Gate 1 approval, send/cancel/delete, and client-side PDF |
+| `/buying` | `src/app/(app)/buying/page.tsx` | **Live (admin/editor)** — reorder queue, purchase orders with server-backed PO search/status, GRN history with server search/type/offset paging, `LogGrnDrawer` (Gate 2) from POs/Quick Receive, GRN audit drawer, client-side PO PDF |
 | `/orders` | `src/app/(app)/orders/page.tsx` | Placeholder — pricing/dispatch not connected |
 | `/distributors` | `src/app/(app)/distributors/page.tsx` | Placeholder — claims/reorder not connected |
 | `/masters` | `src/app/(app)/masters/page.tsx` | **Live** — redirects to `/masters/locations` |
@@ -25,6 +25,15 @@
 
 `src/app/(app)/layout.tsx` guards every `(app)` route via `auth.getUser()` and redirects to `/login`. `src/lib/masters-access.ts` re-reads the caller's `users.role` on each masters page to decide which controls render; RLS remains the source of truth.
 
+**Sprint 5 (GRNs, Batches & Auto-Deduction) contract notes**
+- GRN writes are admin/editor (`submit_grn` RPC only); viewers get `MastersAccessRestricted` on `/buying`. Only `sent` and `partially_received` POs are receivable — approved POs must be marked sent first, matching `listReceivablePurchaseOrders()`.
+- `LogGrnDrawer` is shared by Buying (row/detail actions, GRN tab) and the sidebar Quick Receive button (admin/editor only). It locks the form with `<fieldset disabled={pending}>` and requires the explicit Gate 2 confirmation checkbox before posting.
+- The live preview calls `previewGrnImpact()` with a 300 ms debounce and only sends lines with good/damaged quantities. It shows the destination stock delta, factory packaging used/wastage/projected/shortage, and the projected PO status (`partially_received` / `closed`).
+- Product lines require batch number, expiry date and batch MRP (defaulted from the product MRP); packaging lines hide batch fields and packaging wastage because the RPC rejects them.
+- `submitGrn()` may commit the RPC and still return `detail_error`; the drawer treats that as success, never allows a resubmit, and points to GRN History for the audit. A thrown transport error is treated as an **uncertain commit**: retry stays disabled until the operator confirms in GRN History that the delivery was not already logged.
+- Packaging wastage is blocked when a line has 0 received and 0 damaged units; the live preview shows the same warning.
+- GRN History is fetched only when its URL-backed tab (`?view=grns`) is active, so Purchase Orders and Reorder Queue never wait on `listGrns`. GRN History uses server search (`gq`), type filter (`gtype`) and offset paging (`goffset`) with `GRN_PAGE_SIZE`; the DataTable remounts on applied filters. The list API has no batch summary yet (ticket), so batch numbers/expiry live in the audit drawer.
+
 **Sprint 4 (Packaging Transfers & Purchase Orders) contract notes**
 - `/inventory` is readable by every role (`listFactoryPackagingBalances` masks supplier names for viewers); transfers are admin/editor only. `/buying` is admin/editor only — viewers get `MastersAccessRestricted`.
 - PO writes are admin-only: create/edit draft, approve (Gate 1), mark sent, cancel and delete draft. Approval always confirms first and needs ≥1 line; editors can view POs and download the PDF but see no write actions.
@@ -32,7 +41,7 @@
 - Factory packaging sufficiency is debounced (450 ms) and re-runs when the manufacturer or product quantities change. It expands each product through its BOM and reports `shortage_qty` per material; packaging POs skip the check.
 - The PO PDF is rendered in the browser from `getPurchaseOrderPrintData()` via lazily imported `jspdf`. Standard PDF fonts lack the rupee glyph, so the document uses the formal `Rs.` prefix while the UI keeps `₹`.
 - Reorder queue is fetched for products only (`item_type: "product"`); packaging replenishment still uses the packaging master screens. `sent → partially_received/closed` needs the Sprint 5 GRN flow, so the UI stops at Sent.
-- PO list search (`q`) and status are URL-backed server filters (`?q=&status=`), so older orders are reachable; the backend has no offset yet, so the screen shows up to 500 matches and warns when capped. Search matches PO number/notes only (supplier-name search is logged as a backend request).
+- PO list search (`q`) and status are URL-backed server filters (`?q=&status=`); the backend supports `offset` and supplier-name search, though the Sprint 4 screen still fetches up to 500 matches and warns when capped. Older orders remain reachable by narrowing the search/status.
 
 **Sprint 3 (Buyers, Offers & Onboarding) contract notes**
 - Buyers/offers are readable by `admin` + `editor` only (RLS); viewers get `MastersAccessRestricted`. Writes are `requireAdmin`, so Add/Edit/Activate render for admins only.
@@ -81,8 +90,11 @@
 - `packaging-transfer-drawer.tsx` — `PackagingTransferDrawer`: source (Main Office) / factory / material / quantity / notes, fieldset lock, `transferPackagingToFactory`
 
 **`src/components/buying/`**
-- `buying-screen.tsx` — `BuyingScreen`: `reorderQueue`, `purchaseOrders`, drawer option lists, `canManage`, `canRead`; segmented Reorder Queue / Purchase Orders views
-- `purchase-order-drawer.tsx` — `PurchaseOrderDrawer`: create/detail/edit, line-item editor, debounced packaging warning, Gate 1 approval, send/cancel/delete, PDF download
+- `buying-screen.tsx` — `BuyingScreen`: `reorderQueue`, `purchaseOrders`, `grns`, drawer option lists, `canManage`, `canRead`; segmented Reorder Queue / Purchase Orders / GRN History views
+- `purchase-order-drawer.tsx` — `PurchaseOrderDrawer`: create/detail/edit, line-item editor, debounced packaging warning, Gate 1 approval, send/cancel/delete, PDF download, and a `onReceive` hook for sent/partially received POs
+- `log-grn-drawer.tsx` — `LogGrnDrawer`: receivable PO selector, per-line good/damaged/wastage quantities, batch/expiry/MRP, live `previewGrnImpact` panel, Gate 2 acknowledgement and `submitGrn`; shared by Quick Receive
+- `grn-history-panel.tsx` — `GrnHistoryPanel`: server-backed search/type/offset filters, GRN table and server pager
+- `grn-detail-drawer.tsx` — `GrnDetailDrawer`: `getGrnDetail` audit view with batches, expiry, wastage and packaging movement ids
 
 Both tables and drawers lock dismissal while a save is in flight (`closeDisabled`), and every server-action result is passed through `formatMasterError` before rendering.
 
@@ -103,7 +115,7 @@ Both tables and drawers lock dismissal while a save is in flight (`closeDisabled
 - `page-header.tsx` — `PageHeader`: `eyebrow`, `title`, `description`, `actions`
 - `module-placeholder.tsx` — `ModulePlaceholder`: `icon`, `title`, `description`
 - `command-palette.tsx` — `CommandPalette`: `open`, `onClose`
-- `quick-receive-drawer.tsx` — `QuickReceiveDrawer`: `open`, `onClose` (GRN form not wired)
+- `quick-receive-drawer.tsx` — `QuickReceiveDrawer`: `open`, `onClose`; thin wrapper around `LogGrnDrawer` for the global Gate 2 entry point
 - `theme-toggle.tsx`, `workspace-switcher.tsx` — no props
 
 `src/lib/masters.ts` holds the enum labels/options, `formatInr` and `DD MMM YYYY` formatting used by every masters screen. `src/lib/onboarding.ts` + `src/lib/xlsx.ts` own the browser-only bulk-import pipeline, and `src/lib/procurement.ts` + `src/lib/po-pdf.ts` own procurement labels/totals and the browser PDF. `src/lib/navigation.ts` owns the six module tiles.
@@ -123,7 +135,7 @@ Log gaps here instead of editing backend files. Hand the row to the backend owne
 | 2026-12-04 | `/masters/products` | Product writes are `requireAdmin` + RLS admin-only, but the Sprint 2 brief assumed `editor` could edit products. Confirm the intended write role: grant editors product writes, or keep the screen admin-only (current behaviour). | Open |
 | 2026-12-04 | `/inventory` | `listFactoryPackagingBalances()` only returns factory balances; there is no per-location balance action for the Main Office source. The transfer drawer therefore shows aggregate `on_hand` across all locations and relies on the RPC to reject insufficient Main Office stock. Needed: `listPackagingBalancesAtLocation(locationId)` (admin/editor) for an accurate source-availability hint. | Open |
 | 2026-12-04 | `/buying` | `getReorderQueue()` does not expose a purchase rate or last cost, so "Generate PO" pre-fills `unit_price = 0` and the buyer must type the rate. Needed: `last_purchase_rate` / `default_cost_price` on the queue item (or a products `cost_price` lookup) to suggest a rate. | Open |
-| 2026-12-04 | `/buying` | `purchaseOrderFilterSchema` supports `search`, `status` and `limit` (max 500) but no `offset`/cursor, and search only matches `po_number`/`notes` — not supplier name. The page filters server-side but caps at 500 newest matches. Needed: offset/cursor pagination and supplier-name search. | Open |
+| 2026-12-05 | `/buying` (GRN History) | `listGrns()` returns totals but no batch numbers, so the history table cannot show a Batches column without N+1 `getGrnDetail()` calls; batch/expiry are shown in the audit drawer instead. Needed: a batch summary (batch numbers/expiry per GRN) on `GrnListItem`. | Open |
 | 2026-12-04 | `/onboarding` | No Server Action lists `batches` or `stock_movements` for a location, so "Recently initialized" is session-only. Needed: an admin/editor read action such as `listRecentBatches(locationId?)` returning product, batch number, expiry, MRP, quantity and timestamp for the last N opening balances. | Open |
 | 2026-12-04 | `/onboarding` | Bulk import actions process every row sequentially inside one request; the UI caps uploads at 500 rows and shows only an indeterminate progress bar. If larger sheets are needed, add chunked/background import with per-row status polling. | Open |
 | 2026-12-04 | `/masters/buyers`, `/masters/offers`, `src/modules/onboarding/*` | Buyers, offers and the bulk importers still return raw PostgREST/RPC `error.message` strings. The frontend sanitizes them with `formatMasterError`, but these actions should return safe, structured errors. | Open |
