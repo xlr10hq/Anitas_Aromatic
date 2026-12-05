@@ -160,16 +160,18 @@ export function Sidebar({ open, onClose, user, onQuickReceive, onOpenSearch }: S
               Quick actions
             </p>
             <ul className="space-y-0.5">
-              <li>
-                <button
-                  type="button"
-                  onClick={onQuickReceive}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-start text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-ink"
-                >
-                  <ClipboardAddIcon aria-hidden="true" size={16} className="shrink-0" />
-                  <span className="truncate">Quick Receive</span>
-                </button>
-              </li>
+              {user.role !== "viewer" ? (
+                <li>
+                  <button
+                    type="button"
+                    onClick={onQuickReceive}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-start text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-ink"
+                  >
+                    <ClipboardAddIcon aria-hidden="true" size={16} className="shrink-0" />
+                    <span className="truncate">Quick Receive</span>
+                  </button>
+                </li>
+              ) : null}
               <li>
                 <button
                   type="button"

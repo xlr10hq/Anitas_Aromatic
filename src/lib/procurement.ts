@@ -25,8 +25,11 @@ export const PO_TYPE_LABELS: Record<PoType, string> = {
   packaging: "Packaging",
 };
 
-/** Backend list cap (`purchaseOrderFilterSchema.limit` max). No offset yet. */
+/** Maximum page size accepted by the procurement list schemas. */
 export const PO_PAGE_LIMIT = 500;
+
+/** GRN history page size; `listGrns` supports offset paging. */
+export const GRN_PAGE_SIZE = 50;
 
 /** Status tabs requested by the Sprint 4 brief (Cancelled kept for the audit trail). */
 export const PO_STATUS_TABS: ReadonlyArray<{ id: PoStatus; label: string }> = [

@@ -3,15 +3,17 @@ import type { Metadata } from "next";
 import { BuyingScreen } from "@/components/buying/buying-screen";
 import { formatMasterError } from "@/lib/format-master-error";
 import { getMastersAccess } from "@/lib/masters-access";
-import { PO_PAGE_LIMIT } from "@/lib/procurement";
+import { GRN_PAGE_SIZE, PO_PAGE_LIMIT } from "@/lib/procurement";
 import { listPackagingMaterials } from "@/modules/masters/packaging";
 import { listProducts } from "@/modules/masters/products";
 import { listStorageLocations } from "@/modules/masters/locations";
 import { listSuppliers } from "@/modules/masters/suppliers";
+import { listGrns } from "@/modules/procurement/grns";
 import { listPurchaseOrders } from "@/modules/procurement/purchase-orders";
 import { getReorderQueue } from "@/modules/procurement/reorder-queue";
 import type {
   ActionResult,
+  GrnListItem,
   PurchaseOrderListItem,
   ReorderQueueItem,
 } from "@/modules/procurement/types";
@@ -20,7 +22,11 @@ import type {
   ProductListItem,
   SupplierListItem,
 } from "@/modules/masters/types";
-import { poStatusSchema, type StorageLocationRow } from "@/types/database";
+import {
+  poStatusSchema,
+  poTypeSchema,
+  type StorageLocationRow,
+} from "@/types/database";
 
 export const metadata: Metadata = {
   title: "Buying & POs",
@@ -28,6 +34,7 @@ export const metadata: Metadata = {
 
 const REORDER_FALLBACK = "Could not load the reorder queue.";
 const ORDERS_FALLBACK = "Could not load purchase orders.";
+const GRNS_FALLBACK = "Could not load goods receipt notes.";
 const SUPPLIERS_FALLBACK = "Could not load manufacturers for the PO drawer.";
 const PRODUCTS_FALLBACK = "Could not load products for the PO drawer.";
 const PACKAGING_FALLBACK = "Could not load packaging materials for the PO drawer.";
@@ -47,11 +54,18 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
   const statusParsed = poStatusSchema.safeParse(firstValue(params.status));
   const status = statusParsed.success ? statusParsed.data : undefined;
 
+  const grnSearch = firstValue(params.gq).trim().slice(0, 200);
+  const grnTypeParsed = poTypeSchema.safeParse(firstValue(params.gtype));
+  const grnType = grnTypeParsed.success ? grnTypeParsed.data : undefined;
+  const rawGrnOffset = Number(firstValue(params.goffset));
+  const grnOffset =
+    Number.isInteger(rawGrnOffset) && rawGrnOffset >= 0 ? rawGrnOffset : 0;
+
   const access = await getMastersAccess();
   const canRead = access.role === "admin" || access.role === "editor";
   const canManage = access.canManage;
 
-  const [reorderResult, ordersResult] = await Promise.all([
+  const [reorderResult, ordersResult, grnsResult] = await Promise.all([
     canRead
       ? getReorderQueue({ item_type: "product", limit: PO_PAGE_LIMIT }).catch(
           (): ActionResult<ReorderQueueItem[]> => ({ data: null, error: REORDER_FALLBACK }),
@@ -66,7 +80,20 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
           (): ActionResult<PurchaseOrderListItem[]> => ({ data: null, error: ORDERS_FALLBACK }),
         )
       : Promise.resolve<ActionResult<PurchaseOrderListItem[]>>({ data: [], error: null }),
+    canRead
+      ? listGrns({
+          ...(grnSearch ? { search: grnSearch } : {}),
+          ...(grnType ? { po_type: grnType } : {}),
+          limit: GRN_PAGE_SIZE + 1,
+          offset: grnOffset,
+        }).catch(
+          (): ActionResult<GrnListItem[]> => ({ data: null, error: GRNS_FALLBACK }),
+        )
+      : Promise.resolve<ActionResult<GrnListItem[]>>({ data: [], error: null }),
   ]);
+
+  const grnRows = (grnsResult.data ?? []).slice(0, GRN_PAGE_SIZE);
+  const grnHasMore = (grnsResult.data?.length ?? 0) > GRN_PAGE_SIZE;
 
   const [suppliersResult, productsResult, packagingResult, locationsResult] =
     await Promise.all([
@@ -98,6 +125,7 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
   const error = [
     reorderResult.error ? formatMasterError(reorderResult.error, REORDER_FALLBACK) : null,
     ordersResult.error ? formatMasterError(ordersResult.error, ORDERS_FALLBACK) : null,
+    grnsResult.error ? formatMasterError(grnsResult.error, GRNS_FALLBACK) : null,
     suppliersResult.error ? formatMasterError(suppliersResult.error, SUPPLIERS_FALLBACK) : null,
     productsResult.error ? formatMasterError(productsResult.error, PRODUCTS_FALLBACK) : null,
     packagingResult.error ? formatMasterError(packagingResult.error, PACKAGING_FALLBACK) : null,
@@ -110,6 +138,7 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
     <BuyingScreen
       reorderQueue={reorderResult.data ?? []}
       purchaseOrders={ordersResult.data ?? []}
+      grns={grnRows}
       manufacturers={suppliersResult.data ?? []}
       products={productsResult.data ?? []}
       packagingMaterials={packagingResult.data ?? []}
@@ -119,6 +148,10 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
       initialError={error || null}
       initialPoSearch={search}
       initialPoStatus={status ?? ""}
+      initialGrnSearch={grnSearch}
+      initialGrnType={grnType ?? ""}
+      initialGrnOffset={grnOffset}
+      grnHasMore={grnHasMore}
     />
   );
 }
