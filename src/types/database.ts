@@ -48,6 +48,14 @@ export const PO_STATUSES = [
   "closed",
   "cancelled",
 ] as const;
+export const STOCK_ADJUSTMENT_REASONS = [
+  "marketplace_rto_restock",
+  "marketplace_rto_damaged",
+  "damaged_scrap",
+  "expired_write_off",
+  "physical_count_shortage",
+  "physical_count_surplus",
+] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];
 export type LocationType = (typeof LOCATION_TYPES)[number];
@@ -61,6 +69,7 @@ export type BuyerType = (typeof BUYER_TYPES)[number];
 export type OfferType = (typeof OFFER_TYPES)[number];
 export type PoType = (typeof PO_TYPES)[number];
 export type PoStatus = (typeof PO_STATUSES)[number];
+export type StockAdjustmentReason = (typeof STOCK_ADJUSTMENT_REASONS)[number];
 
 // ---------------------------------------------------------------------------
 // Row / Insert / Update types
@@ -496,6 +505,92 @@ export type GrnPackagingDeductionInsert = {
   created_at?: string;
 };
 
+// ---------------------------------------------------------------------------
+// Inventory assemblies & adjustments (Sprint 6 — Manual Safety Gate #3)
+// These audit tables are append-only: no Update type is exposed on purpose.
+// ---------------------------------------------------------------------------
+export type KitAssemblyRow = {
+  id: string;
+  assembly_number: string;
+  kit_product_id: string;
+  kit_batch_id: string;
+  location_id: string;
+  quantity_assembled: number;
+  kit_in_movement_id: string;
+  notes: string | null;
+  assembled_by: string;
+  created_at: string;
+};
+
+export type KitAssemblyInsert = {
+  id?: string;
+  assembly_number?: string;
+  kit_product_id: string;
+  kit_batch_id: string;
+  location_id: string;
+  quantity_assembled: number;
+  kit_in_movement_id: string;
+  notes?: string | null;
+  assembled_by: string;
+  created_at?: string;
+};
+
+export type KitAssemblyConsumptionRow = {
+  id: string;
+  kit_assembly_id: string;
+  item_type: ItemType;
+  item_id: string;
+  batch_id: string | null;
+  quantity_consumed: number;
+  stock_movement_id: string;
+  created_at: string;
+};
+
+export type KitAssemblyConsumptionInsert = {
+  id?: string;
+  kit_assembly_id: string;
+  item_type: ItemType;
+  item_id: string;
+  batch_id?: string | null;
+  quantity_consumed: number;
+  stock_movement_id: string;
+  created_at?: string;
+};
+
+export type StockAdjustmentRow = {
+  id: string;
+  adjustment_number: string;
+  location_id: string;
+  item_type: ItemType;
+  item_id: string;
+  batch_id: string | null;
+  reason_code: StockAdjustmentReason;
+  quantity: number;
+  quantity_change: number;
+  stock_movement_id: string | null;
+  external_reference: string | null;
+  notes: string;
+  adjusted_by: string;
+  created_at: string;
+};
+
+export type StockAdjustmentInsert = {
+  id?: string;
+  adjustment_number?: string;
+  location_id: string;
+  item_type: ItemType;
+  item_id: string;
+  batch_id?: string | null;
+  reason_code: StockAdjustmentReason;
+  quantity: number;
+  quantity_change: number;
+  stock_movement_id?: string | null;
+  external_reference?: string | null;
+  notes: string;
+  adjusted_by: string;
+  created_at?: string;
+};
+
 
 export type BatchRow = {
   id: string;
@@ -659,6 +754,67 @@ export type SubmitGrnResult = {
   grn_id: string;
   grn_number: string;
   po_status: PoStatus;
+};
+
+// ---------------------------------------------------------------------------
+// Sprint 6 RPC argument types
+// ---------------------------------------------------------------------------
+export type TransferDistributorStockArgs = {
+  p_product_id: string;
+  p_batch_id: string;
+  p_from_location_id: string;
+  p_to_location_id: string;
+  p_quantity: number;
+  p_notes?: string | null;
+};
+
+export type TransferDistributorStockResult = {
+  transfer_id: string;
+  out_movement_id: string;
+  in_movement_id: string;
+};
+
+export type KitComponentBatchInput = {
+  component_product_id: string;
+  batch_id: string;
+  quantity: number;
+};
+
+export type AssemblePrepackedKitsArgs = {
+  p_kit_product_id: string;
+  p_location_id: string;
+  p_quantity: number;
+  p_kit_batch_number: string;
+  p_mfg_date?: string | null;
+  p_batch_mrp?: string | null;
+  p_component_batches?: KitComponentBatchInput[];
+  p_notes?: string | null;
+};
+
+export type AssemblePrepackedKitsResult = {
+  kit_assembly_id: string;
+  assembly_number: string;
+  kit_batch_id: string;
+  expiry_date: string;
+  kit_in_movement_id: string;
+};
+
+export type AdjustStockManuallyArgs = {
+  p_location_id: string;
+  p_item_type: ItemType;
+  p_item_id: string;
+  p_batch_id: string | null;
+  p_reason_code: StockAdjustmentReason;
+  p_quantity: number;
+  p_notes: string;
+  p_external_reference?: string | null;
+};
+
+export type AdjustStockManuallyResult = {
+  adjustment_id: string;
+  adjustment_number: string;
+  quantity_change: number;
+  stock_movement_id: string | null;
 };
 
 
@@ -944,6 +1100,76 @@ export type Database = {
           },
         ];
       };
+      kit_assemblies: {
+        Row: KitAssemblyRow;
+        Insert: KitAssemblyInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "kit_assemblies_kit_product_id_fkey";
+            columns: ["kit_product_id"];
+            isOneToOne: false;
+            referencedRelation: "products";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "kit_assemblies_kit_batch_id_fkey";
+            columns: ["kit_batch_id"];
+            isOneToOne: false;
+            referencedRelation: "batches";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "kit_assemblies_location_id_fkey";
+            columns: ["location_id"];
+            isOneToOne: false;
+            referencedRelation: "storage_locations";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      kit_assembly_consumptions: {
+        Row: KitAssemblyConsumptionRow;
+        Insert: KitAssemblyConsumptionInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "kit_assembly_consumptions_kit_assembly_id_fkey";
+            columns: ["kit_assembly_id"];
+            isOneToOne: false;
+            referencedRelation: "kit_assemblies";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "kit_assembly_consumptions_batch_id_fkey";
+            columns: ["batch_id"];
+            isOneToOne: false;
+            referencedRelation: "batches";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      stock_adjustments: {
+        Row: StockAdjustmentRow;
+        Insert: StockAdjustmentInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "stock_adjustments_location_id_fkey";
+            columns: ["location_id"];
+            isOneToOne: false;
+            referencedRelation: "storage_locations";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "stock_adjustments_batch_id_fkey";
+            columns: ["batch_id"];
+            isOneToOne: false;
+            referencedRelation: "batches";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1030,6 +1256,18 @@ export type Database = {
         Args: SubmitGrnArgs;
         Returns: SubmitGrnResult[];
       };
+      transfer_distributor_stock: {
+        Args: TransferDistributorStockArgs;
+        Returns: TransferDistributorStockResult[];
+      };
+      assemble_prepacked_kits: {
+        Args: AssemblePrepackedKitsArgs;
+        Returns: AssemblePrepackedKitsResult[];
+      };
+      adjust_stock_manually: {
+        Args: AdjustStockManuallyArgs;
+        Returns: AdjustStockManuallyResult[];
+      };
     };
     Enums: {
       user_role: UserRole;
@@ -1044,6 +1282,7 @@ export type Database = {
       offer_type: OfferType;
       po_type: PoType;
       po_status: PoStatus;
+      stock_adjustment_reason: StockAdjustmentReason;
     };
     CompositeTypes: {
       [_ in never]: never;
@@ -1070,6 +1309,7 @@ export const buyerTypeSchema = z.enum(BUYER_TYPES);
 export const offerTypeSchema = z.enum(OFFER_TYPES);
 export const poTypeSchema = z.enum(PO_TYPES);
 export const poStatusSchema = z.enum(PO_STATUSES);
+export const stockAdjustmentReasonSchema = z.enum(STOCK_ADJUSTMENT_REASONS);
 
 export const uuidSchema = z.uuid("Must be a valid UUID");
 

@@ -12,7 +12,9 @@ Update this file before finishing every backend sprint.
 
 | # | Filename | Scope |
 | :--- | :--- | :--- |
-| **0012** | **`0012_sprint5_rls_and_grn_rpc.sql`** | **Latest merged migration** — GRN RLS (read-only to admin/editor) + atomic `submit_grn()` (Manual Safety Gate #2) |
+| **0014** | **`0014_sprint6_rls_and_inventory_rpcs.sql`** | **Latest merged migration** — Inventory RLS (read-only to admin/editor) + atomic `transfer_distributor_stock()`, `assemble_prepacked_kits()` and `adjust_stock_manually()` (Manual Safety Gate #3) |
+| 0013 | `0013_sprint6_inventory_assemblies_and_adjustments.sql` | `stock_adjustment_reason` enum, kit assembly / stock adjustment number sequences, `kit_assemblies`, `kit_assembly_consumptions`, `stock_adjustments`, append-only triggers, catalog delete guards |
+| 0012 | `0012_sprint5_rls_and_grn_rpc.sql` | GRN RLS (read-only to admin/editor) + atomic `submit_grn()` (Manual Safety Gate #2) |
 | 0011 | `0011_sprint5_grn_schema.sql` | `grn_number_seq` + `generate_grn_number()`, `goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`, append-only triggers, tightened post-draft `purchase_order_items.received_qty` guard |
 | 0010 | `0010_sprint4_rls_and_procurement_rpcs.sql` | RLS for purchase orders, packaging transfer RPC, PO create/replace/approve/send/cancel RPCs |
 | 0009 | `0009_sprint4_procurement_and_transfers.sql` | `po_type`/`po_status` enums, `po_number_seq`, `purchase_orders`, `purchase_order_items`, PO state machine + totals triggers |
@@ -25,7 +27,7 @@ Update this file before finishing every backend sprint.
 | 0002 | `0002_sprint0_rls_and_ledger_rpc.sql` | Core RLS, `get_my_role()`, `exec_stock_movement()` |
 | 0001 | `0001_sprint0_core_schema.sql` | Enums, users, storage_locations, batches, ledger, balances |
 
-**Next migration number: `0013`** (backend track only; never edit an already-merged migration).
+**Next migration number: `0015`** (backend track only; never edit an already-merged migration).
 
 ---
 
@@ -45,6 +47,7 @@ Update this file before finishing every backend sprint.
 | `offer_type` | `buy_x_get_y`, `extra_discount` |
 | `po_type` | `finished_goods`, `packaging` |
 | `po_status` | `draft`, `approved`, `sent`, `partially_received`, `closed`, `cancelled` |
+| `stock_adjustment_reason` | `marketplace_rto_restock`, `marketplace_rto_damaged`, `damaged_scrap`, `expired_write_off`, `physical_count_shortage`, `physical_count_surplus` |
 
 TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in `src/types/database.ts`.
 
@@ -71,6 +74,9 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `goods_receipt_notes` | `grn_number` (unique), `purchase_order_id`, `supplier_id`, `delivery_location_id`, `received_date`, `supplier_invoice_number`, `notes`, `received_by` | **Append-only** (no UPDATE/DELETE for any role). `grn_number` defaults to `generate_grn_number()` (`GRN-YYYY-NNNN` from `grn_number_seq`, never `max()+1`) and is immutable. `received_by` is `auth.uid()` at `submit_grn()` time. Only `submit_grn()` writes this table. |
 | `grn_items` | `grn_id`, `purchase_order_item_id`, `item_type`, `item_id`, `batch_id`, `received_qty`, `damaged_qty`, `packaging_wastage_qty`, `unit_cost` | **Append-only.** `received_qty + damaged_qty > 0`; product lines require `batch_id`, packaging lines require `batch_id is null` **and** `packaging_wastage_qty = 0`; unique per (GRN, PO line). `unit_cost` snapshots `purchase_order_items.unit_price`. Only `submit_grn()` writes this table. |
 | `grn_packaging_deductions` | `grn_id`, `factory_location_id`, `packaging_material_id`, `used_qty`, `wastage_qty`, `total_deducted_qty` (generated), `used_movement_id`, `wastage_movement_id` | **Append-only** immutable snapshot of the factory packaging a GRN consumed, so GRN detail/history never drifts when a BOM changes. `total_deducted_qty = used_qty + wastage_qty` is **generated**; `used_qty + wastage_qty > 0`; unique per (GRN, material). Only `submit_grn()` writes this table. |
+| `kit_assemblies` | `assembly_number` (unique), `kit_product_id`, `kit_batch_id`, `location_id`, `quantity_assembled`, `kit_in_movement_id` (unique), `notes`, `assembled_by` | **Append-only** pre-packed kit assembly header. `assembly_number` defaults to `generate_kit_assembly_number()` (`KIT-YYYY-NNNN` from `kit_assembly_number_seq`, never `max()+1`) and is immutable. `quantity_assembled > 0`; `kit_in_movement_id` is the single `stock_in` ledger row that credited the kit batch. Only `assemble_prepacked_kits()` writes this table. |
+| `kit_assembly_consumptions` | `kit_assembly_id`, `item_type`, `item_id`, `batch_id`, `quantity_consumed`, `stock_movement_id` (unique) | **Append-only** snapshot of every component batch (`item_type = product`, `batch_id` required) and kit outer packaging (`item_type = packaging`, `batch_id` null) consumed by one assembly. `quantity_consumed > 0`; unique `(kit_assembly_id, item_type, item_id, batch_id)` with `NULLS NOT DISTINCT`, so duplicate lines inside one assembly are impossible. Only `assemble_prepacked_kits()` writes this table. |
+| `stock_adjustments` | `adjustment_number` (unique), `location_id`, `item_type`, `item_id`, `batch_id`, `reason_code`, `quantity`, `quantity_change`, `stock_movement_id` (unique), `external_reference`, `notes`, `adjusted_by` | **Append-only Manual Safety Gate #3 audit log.** `adjustment_number` defaults to `generate_stock_adjustment_number()` (`ADJ-YYYY-NNNN` from `stock_adjustment_number_seq`, never `max()+1`). `quantity > 0`; trimmed `notes` mandatory. Reason/sign consistency: RTO restock + physical surplus → `quantity_change = quantity`; damaged scrap / expired write-off / physical shortage → `quantity_change = -quantity`; `marketplace_rto_damaged` → `quantity_change = 0` with `stock_movement_id is null` (audit-only: dispatch already deducted the goods). All non-zero deltas require `stock_movement_id`. Marketplace RTO reasons are finished goods (`item_type = product`) only. `external_reference` carries the marketplace order id / AWB. Only `adjust_stock_manually()` writes this table. |
 
 ---
 
@@ -97,6 +103,9 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `goods_receipt_notes` | SELECT only | SELECT only | **No access** |
 | `grn_items` | SELECT only | SELECT only | **No access** |
 | `grn_packaging_deductions` | SELECT only | SELECT only | **No access** |
+| `kit_assemblies` | SELECT only | SELECT only | **No access** |
+| `kit_assembly_consumptions` | SELECT only | SELECT only | **No access** |
+| `stock_adjustments` | SELECT only | SELECT only | **No access** |
 
 RLS is the source of truth. Server actions add friendly pre-checks but never widen these rules.
 
@@ -392,6 +401,122 @@ Behaviour notes:
 - `getReorderQueue()` starts from active products / packaging materials with `reorder_point > 0`, counts only **Main Office-delivered** POs in `approved`, `sent` or `partially_received` towards `incoming_po_qty = sum(max(0, ordered_qty - received_qty))` (factory-delivered packaging POs never relieve a Main Office shortage), ignores drafts/cancelled, and returns `suggested_order_qty = max(0, reorder_point - (available_qty + incoming_po_qty))`. All aggregation reads page past the PostgREST 1,000-row cap.
 - `checkFactoryPackagingSufficiency()` expands each product through `product_packaging_links`, sums shared materials across the whole PO, compares against the manufacturer's factory `available` (`on_hand - reserved`), also reports Main Office availability, and sets `shortage_qty = max(0, required_qty - factory_available_qty)`.
 
+### `src/modules/inventory/` (Sprint 6)
+
+Payload types live in `src/modules/inventory/types.ts` (import them from the frontend without pulling server code):
+
+- `ActionResult<T>` — `{ data: T | null; error: string | null }`
+- `ExpiryStatus` — `'expired' | 'expiring_soon' | 'healthy'`; `ExpiryWindow` — `'all' | 'expiring_60d' | 'expired'`
+- `InventoryLocationScope` — `'main_office' | 'distributor' | 'all'`; `PackagingLocationScope` — `'all' | 'main_office' | 'manufacturer'`
+- `FinishedGoodsInventoryItem` — `product_id, sku_code, name, product_type, is_active, batch_id, batch_number, mfg_date, expiry_date, batch_mrp, location_id, location_name, location_type, days_to_expiry, expiry_status, on_hand, reserved, available, reorder_point, sku_total_available, low_stock`
+- `PackagingInventoryItem` — `packaging_material_id, packaging_code, name, category, unit_of_measure, location_id, location_name, location_type, supplier_id, supplier_name, reorder_point, on_hand, reserved, available, low_stock` (`supplier_*` are `null` for viewers)
+- `DistributorInventoryItem` — `location_id, location_name, buyer_id, buyer_name, product_id, sku_code, name, batch_id, batch_number, mfg_date, expiry_date, batch_mrp, days_to_expiry, expiry_status, on_hand, reserved, available, sku_total_available` (`buyer_*` are `null` for viewers)
+- `StockMovementListItem` — `id, item_type, item_id, item_code, item_name, unit_of_measure, batch_id, batch_number, expiry_date, location_id, location_name, movement_type, quantity_change, reference_id, notes, created_by, created_by_name, created_at`
+- `DistributorTransferResult` — `{ transfer_id, out_movement_id, in_movement_id }`
+- `DistributorTransferHistoryItem` — `transfer_id, product_id, sku_code, item_name, batch_id, batch_number, expiry_date, quantity, from_location_id, from_location_name, to_location_id, to_location_name, notes, transferred_by, transferred_by_name, created_at`
+- `KitBatchAllocationPreview` — `batch_id, batch_number, mfg_date, expiry_date, available, suggested_qty`
+- `KitComponentPreview` — `component_product_id, sku_code, name, qty_per_kit, required_qty, available_qty, batches: KitBatchAllocationPreview[], can_allocate`
+- `KitPackagingPreview` — `packaging_material_id, packaging_code, name, unit_of_measure, qty_per_unit, required_qty, available_qty, sufficient`
+- `KitAssemblyPreview` — `kit_product_id, sku_code, kit_name, product_type, kit_packing_mode, quantity, location_id, location_name, components, packaging, projected_earliest_expiry, can_assemble`
+- `KitAssemblyConsumptionItem` — `id, item_type, item_id, item_code, item_name, unit_of_measure, batch_id, batch_number, expiry_date, quantity_consumed, stock_movement_id`
+- `KitAssemblyListItem` — `id, assembly_number, kit_product_id, sku_code, kit_name, kit_batch_id, batch_number, mfg_date, expiry_date, location_id, location_name, quantity_assembled, notes, assembled_by, assembled_by_name, created_at, consumptions`
+- `AssemblePrepackedKitsResult` — `{ kit_assembly_id, assembly_number, kit_batch_id, expiry_date, kit_in_movement_id, detail: KitAssemblyListItem | null, detail_error: string | null }` (the kit is committed once the RPC returns; a failed detail read is reported in `detail_error`, never as a failed assembly)
+- `StockAdjustmentListItem` — `id, adjustment_number, location_id, location_name, item_type, item_id, item_code, item_name, unit_of_measure, batch_id, batch_number, expiry_date, reason_code, quantity, quantity_change, stock_movement_id, external_reference, notes, adjusted_by, adjusted_by_name, created_at`
+- `AdjustStockManuallyResult` — `{ adjustment_id, adjustment_number, quantity_change, stock_movement_id, detail: StockAdjustmentListItem | null, detail_error: string | null }`
+
+`src/modules/inventory/balances.ts` (powers every `/inventory` segmented tab)
+
+```ts
+listFinishedGoodsInventory(filter?: FinishedGoodsInventoryFilter): Promise<ActionResult<FinishedGoodsInventoryItem[]>> // admin, editor, viewer
+listPackagingInventory(filter?: PackagingInventoryFilter): Promise<ActionResult<PackagingInventoryItem[]>>             // admin, editor, viewer
+listDistributorInventory(filter?: DistributorInventoryFilter): Promise<ActionResult<DistributorInventoryItem[]>>     // admin, editor, viewer
+listStockMovements(filter?: StockMovementFilter): Promise<ActionResult<StockMovementListItem[]>>                        // admin, editor
+```
+
+- `listFinishedGoodsInventory()` returns batch-wise product balances across Main Office (`main_office`) and distributor consignments (`distributor`) — never manufacturer factories. Filters: `location_id`, `location_type` (`'main_office' | 'distributor' | 'all'`), `product_type`, `expiry_window` (`'all' | 'expiring_60d' | 'expired'`), `only_in_stock` (default `true`), `low_stock_only`, `search` (SKU / name / batch number), `limit` (1–500, default 100) and `offset`. `sku_total_available` sums every batch of that product at that location **before** batch-level filters, and `low_stock = reorder_point > 0 && sku_total_available <= reorder_point`. Rows are sorted by location → product name → expiry → batch.
+- `listPackagingInventory()` returns packaging balances at Main Office and manufacturer factories (`location_type`: `'all' | 'main_office' | 'manufacturer'`) with the same live-balance maths. `supplier_id` / `supplier_name` come from `packaging_materials.default_supplier_id` and are `null` for viewers (suppliers are admin/editor-readable only). Filters: `location_type`, `location_id`, `category`, `only_in_stock`, `low_stock_only`, `search`, `limit`, `offset`.
+- `listDistributorInventory()` groups finished goods by distributor consignment location and resolves `buyer_id` / `buyer_name` from `buyers.linked_location_id` for admin/editor only. Viewers receive `null` buyer fields, and a `buyer_id` filter returns `[]` for viewers. Filters: `location_id`, `buyer_id`, `expiry_window`, `only_in_stock` (default `true`), `search`, `limit`, `offset`.
+- `listStockMovements()` is the paginated Stock Movement Ledger (admin/editor only; viewers are rejected with `"Admin or editor access required."`). Filters: `location_id`, `item_type`, `item_id`, `movement_type`, `date_from` / `date_to` (inclusive calendar days, UTC), `search` (item code/name, batch number, notes), `limit` (1–500, default 100), `offset`. Ordering is `created_at desc, id desc`; the rows are joined with location, item code/name, batch and actor name.
+- Every aggregation read pages with `fetchAllPages`, and every `.in(...)` id list is chunked with `chunkArray(ids, 100)`.
+- `days_to_expiry` is whole UTC days from today; `expiry_status` is `'expired'` (`< 0`), `'expiring_soon'` (`0–60`) or `'healthy'`.
+
+`src/modules/inventory/transfers.ts`
+
+```ts
+transferDistributorStock(input: DistributorTransferInput): Promise<ActionResult<DistributorTransferResult>>                  // admin, editor
+listDistributorTransferHistory(filter?: DistributorTransferHistoryFilter): Promise<ActionResult<DistributorTransferHistoryItem[]>> // admin, editor
+```
+
+`transferDistributorStock()` calls `transfer_distributor_stock()` and returns the shared `transfer_id` plus both movement ids. `listDistributorTransferHistory()` selects the matching `reference_id`s **before** applying `.limit()` (so a location filter can never split a pair), then fetches both `transfer_out` / `transfer_in` legs for exactly those references (chunked, paged) and joins the product, batch, locations and actor. Filters: `product_id`, `location_id`, `limit` (1–500, default 50).
+
+`src/modules/inventory/kit-assembly.ts`
+
+```ts
+getKitAssemblyPreview(kitProductId: string, quantity: number): Promise<ActionResult<KitAssemblyPreview>>   // admin, editor
+assemblePrepackedKits(input: AssemblePrepackedKitsInput): Promise<ActionResult<AssemblePrepackedKitsResult>> // admin, editor
+listKitAssemblies(filter?: KitAssemblyFilter): Promise<ActionResult<KitAssemblyListItem[]>>                // admin, editor
+```
+
+- `getKitAssemblyPreview()` is **read-only**. It resolves the active Main Office, the kit's `kit_components`, every non-expired component batch held there ordered FEFO (`expiry_date asc`), a greedy suggested allocation per component, `projected_earliest_expiry` (earliest expiry among suggested batches), and the kit's outer packaging (`product_packaging_links`) vs Main Office availability. `can_assemble` is `true` only when every component is fully allocatable and every packaging line is sufficient.
+- `assemblePrepackedKits()` validates with Zod, calls `assemble_prepacked_kits()` and then reads the detail. Because the RPC commits the assembly, the action always returns `error: null` once the RPC succeeds: `{ kit_assembly_id, assembly_number, kit_batch_id, expiry_date, kit_in_movement_id, detail, detail_error }`. A failed detail read only populates `detail_error` — callers must **not** retry (that would assemble a second kit).
+- `listKitAssemblies()` is the paginated assembly history (`kit_product_id`, `location_id`, `search` matching assembly number / kit SKU / kit name, `limit` 1–500 default 50, `offset`) with every consumed component batch and packaging line. Ordering is `created_at desc, id desc`.
+
+`src/modules/inventory/adjustments.ts` (Manual Safety Gate #3)
+
+```ts
+adjustStockManually(input: AdjustStockManuallyInput): Promise<ActionResult<AdjustStockManuallyResult>> // admin, editor
+listStockAdjustments(filter?: StockAdjustmentFilter): Promise<ActionResult<StockAdjustmentListItem[]>> // admin, editor
+```
+
+`adjustStockManually()` calls `adjust_stock_manually()` and then reads the detail; like kit assembly it returns `error: null` once the RPC commits and reports a failed detail read through `detail_error`. `listStockAdjustments()` is the paginated Gate 3 adjustment / RTO inspection log (`location_id`, `reason_code`, `item_type`, `search` matching adjustment number / external reference / notes / item code or name, `limit` 1–500 default 50, `offset`), ordered `created_at desc, id desc`.
+
+`src/modules/inventory/schemas.ts` (Zod, all `.strict()` where applicable):
+
+```ts
+isValidCalendarDate(value: string): boolean                 // rejects 2025-02-30
+isoDateSchema                                               // real calendar date, YYYY-MM-DD
+optionalIsoDateSchema                                       // same, nullable + optional
+hasAtMostTwoDecimals(value: number): boolean
+moneySchema                                                 // finite, 0 – 99,999,999.99, max 2 decimals
+positiveMoneySchema                                         // finite, 0.01 – 99,999,999.99, max 2 decimals
+sanitizeSearch(value: string): string
+inventoryLocationScopeSchema                                // 'main_office' | 'distributor' | 'all'
+packagingLocationScopeSchema                                // 'all' | 'main_office' | 'manufacturer'
+expiryWindowSchema                                          // 'all' | 'expiring_60d' | 'expired'
+finishedGoodsInventoryFilterSchema                          // { location_id?; location_type?; product_type?; expiry_window?; only_in_stock?; low_stock_only?; search? (≤200); limit?; offset? }
+packagingInventoryFilterSchema                              // { location_type?; location_id?; category?; only_in_stock?; low_stock_only?; search?; limit?; offset? }
+distributorInventoryFilterSchema                            // { location_id?; buyer_id?; expiry_window?; only_in_stock?; search?; limit?; offset? }
+stockMovementFilterSchema                                   // { location_id?; item_type?; item_id?; movement_type?; date_from?; date_to?; search?; limit?; offset? }
+distributorTransferSchema                                   // { product_id; batch_id; from_location_id; to_location_id; quantity: int > 0; notes? } — from ≠ to
+distributorTransferHistoryFilterSchema                      // { product_id?; location_id?; limit? }
+kitAssemblyPreviewInputSchema                               // { kit_product_id; quantity: int > 0 }
+kitComponentBatchInputSchema                                // { component_product_id; batch_id; quantity: int > 0 }
+assemblePrepackedKitsSchema                                 // { kit_product_id; location_id; quantity: int > 0; kit_batch_number: 1–120; mfg_date: date; batch_mrp?: finite 2-dp > 0 | null; component_batches: ≥1 unique (component, batch); notes? }
+kitAssemblyFilterSchema                                     // { kit_product_id?; location_id?; search?; limit?; offset? }
+adjustStockManuallySchema                                   // { location_id; item_type; item_id; batch_id?: uuid|null; reason_code: StockAdjustmentReason; quantity: int > 0; notes: 1–2000 (trimmed); external_reference?: string ≤120 | null } — product needs a batch, packaging forbids one, RTO reasons are product-only
+stockAdjustmentFilterSchema                                 // { location_id?; reason_code?; item_type?; search?; limit?; offset? }
+formatZodError(error: ZodError): string
+```
+
+Types exported by the schemas file: `FinishedGoodsInventoryFilter`, `PackagingInventoryFilter`, `DistributorInventoryFilter`, `StockMovementFilter`, `DistributorTransferInput`, `DistributorTransferHistoryFilter`, `KitAssemblyPreviewInput`, `KitComponentBatchInput`, `AssemblePrepackedKitsInput`, `KitAssemblyFilter`, `AdjustStockManuallyInput`, `StockAdjustmentFilter`.
+
+`src/modules/inventory/auth.ts` (internal guard, not a Server Action)
+
+```ts
+InventoryClient = SupabaseClient<Database>
+INVENTORY_READ_ROLES  = ['admin', 'editor', 'viewer']
+INVENTORY_WRITE_ROLES = ['admin', 'editor']
+requireInventoryRole(client: InventoryClient, allowed: readonly UserRole[]): Promise<{ role: UserRole; error: null } | { role: null; error: string }>
+```
+
+### Behaviour notes (Sprint 6)
+
+- `kit_assemblies` / `kit_assembly_consumptions` / `stock_adjustments` are **admin/editor read, viewer none**, and there is no direct `INSERT` / `UPDATE` / `DELETE` grant for any API role: every write goes through the RPCs. `viewer` still reads `stock_balances`, `batches`, `storage_locations`, `products` and `packaging_materials`.
+- `transfer_distributor_stock()` is the only way to move a product batch to a distributor consignment. It rejects a pack-on-order kit, an expired batch, insufficient stock, a non-`main_office` source and a non-`distributor` destination.
+- `assemble_prepacked_kits()` deducts every allocated component batch (`adjustment`) and the kit's outer packaging (`packaging_used`) from the Main Office, credits the assembled kit batch (`stock_in`), and creates the kit batch with the **earliest** consumed component expiry. The allocation must sum to exactly `qty_per_kit * quantity` for every component; shortages roll the whole assembly back.
+- `adjust_stock_manually()` posts `damage` / `wastage` / `adjustment` movements for real stock changes. `marketplace_rto_damaged` is a **zero-delta** audit row (`quantity_change = 0`, `stock_movement_id = NULL`) because dispatch already deducted the goods — never restock or deduct it a second time.
+- Catalog deletes are blocked (`23503`) once a product or packaging material is referenced by `stock_adjustments` or `kit_assembly_consumptions`, so a zero-movement RTO audit row can never be orphaned.
+
 ---
 
 ## 6. Postgres RPCs
@@ -413,8 +538,13 @@ Behaviour notes:
 | `cancel_purchase_order` | `(p_po_id uuid, p_reason text)` → `purchase_orders` | `admin` | Locks the PO, requires a non-empty trimmed reason and `status in ('draft','approved','sent')` with **zero** received quantity across all lines, then stamps `cancelled_by` / `cancelled_at` / `cancellation_reason`. |
 | `generate_grn_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `GRN-YYYY-NNNN` from `public.grn_number_seq`, padded to at least 4 digits and never truncated. Only `submit_grn()` (and the `goods_receipt_notes.grn_number` default) calls it. |
 | `submit_grn` | `(p_purchase_order_id uuid, p_received_date date, p_supplier_invoice_number text?, p_notes text?, p_items jsonb?)` → table `(grn_id, grn_number, po_status)` | `admin`, `editor` | **Manual Safety Gate #2.** One atomic transaction: authorise → lock the PO `for update` → require `sent` / `partially_received` → validate the receipt date, delivery location and (for finished goods) the manufacturer's active factory → validate every JSON line (belongs to the PO, non-negative integers, `received + damaged > 0`, no over-receive, product batch number/mfg/expiry/MRP — the MRP must match `^[0-9]+(\.[0-9]{1,2})?$` so `NaN` / `Infinity` / negatives / scientific notation are rejected — and no batch fields or wastage on packaging) → aggregate the packaging BOM and `pg_advisory_xact_lock` every `hashtext('stock:' <material> ':' <factory>)` slot in material-id order → insert the GRN header → upsert/lock each `(product, batch)` and insert `grn_items` → post `stock_in` for `received_qty` to the delivery location and bump `purchase_order_items.received_qty` inside the transaction-local `anita.grn_write_context = 'submit_grn'` window (the trigger re-checks that it equals the GRN ledger sum, then the flag is cleared) → deduct `(received + damaged) * qty_per_unit` as `packaging_used` and `packaging_wastage_qty * qty_per_unit` as `wastage` from the factory, snapshotting `grn_packaging_deductions` → advance the PO to `partially_received` / `closed`. A shortage of any factory material raises `'Insufficient factory packaging: <code> (<name>) requires <n> but only <available> available at the factory'` (`P0001`) and rolls the whole GRN back. |
+| `transfer_distributor_stock` | `(p_product_id uuid, p_batch_id uuid, p_from_location_id uuid, p_to_location_id uuid, p_quantity int, p_notes text?)` → table `(transfer_id, out_movement_id, in_movement_id)` | `admin`, `editor` | Atomic Main Office → distributor consignment **batch** transfer. Validates a positive quantity, different locations, an active non-pack-on-order product, a batch that belongs to that product and is not expired, an active `main_office` source and an active `distributor` destination (`22023`). Advisory-locks both `(product, batch, location)` slots in deterministic UUID order, then posts `transfer_out` (`-quantity`) and `transfer_in` (`+quantity`) through `_exec_stock_movement_returning_id` — both legs share one `transfer_id`. Rejects `viewer` with `42501` and insufficient stock with `P0001`. |
+| `assemble_prepacked_kits` | `(p_kit_product_id uuid, p_location_id uuid, p_quantity int, p_kit_batch_number text, p_mfg_date date?, p_batch_mrp text?, p_component_batches jsonb?, p_notes text?)` → table `(kit_assembly_id, assembly_number, kit_batch_id, expiry_date, kit_in_movement_id)` | `admin`, `editor` | One atomic transaction: authorise → require a positive quantity, a non-empty ≤120-char batch number, a manufacture date and an active `main_office` location → require an active `combo_kit` in `pre_packed` mode → resolve the MRP (`^[0-9]+(\.[0-9]{1,2})?$`, positive, finite; omitted → `default_mrp`) → load/lock every `kit_components` product → validate the JSON allocations (unique `(component, batch)` pairs, positive integers, component belongs to the kit, batch belongs to the component and is not expired / not before `p_mfg_date`, and per-component `sum(allocated) = qty_per_kit * p_quantity`) → compute the **earliest** consumed expiry → load/lock the kit's `product_packaging_links` materials and compute `qty_per_unit * p_quantity` → `ON CONFLICT DO NOTHING` + `FOR SHARE` upsert/lookup of the kit batch (rejecting a conflicting mfg/expiry/MRP) → `pg_advisory_xact_lock` every touched slot in sorted key order → post `adjustment` (`-alloc`) for components, `packaging_used` (`-required`) for kit packaging and `stock_in` (`+quantity`) for the kit batch, all referenced by one `kit_assembly_id` → insert the immutable `kit_assemblies` header and `kit_assembly_consumptions` lines. Any shortage rolls the whole assembly back. Rejects `viewer` with `42501`. |
+| `adjust_stock_manually` | `(p_location_id uuid, p_item_type item_type, p_item_id uuid, p_batch_id uuid, p_reason_code stock_adjustment_reason, p_quantity int, p_notes text, p_external_reference text?)` → table `(adjustment_id, adjustment_number, quantity_change, stock_movement_id)` | `admin`, `editor` | **Manual Safety Gate #3.** Requires a positive quantity and a trimmed inspection note (`22023`), an active location and an existing item (`FOR KEY SHARE`); rejects pack-on-order kits. Products need a batch that belongs to them; packaging forbids a batch. Marketplace RTO reasons require `main_office` + finished goods, and an expired return cannot be restocked (`'Expired returns cannot be restocked; record as marketplace_rto_damaged instead'`). Maps `marketplace_rto_restock` / `physical_count_surplus` → `adjustment` (`+quantity`), `damaged_scrap` → `damage` (`-quantity`), `expired_write_off` → `wastage` (`-quantity`), `physical_count_shortage` → `adjustment` (`-quantity`), and `marketplace_rto_damaged` → **zero delta, no movement** (audit only). Advisory-locks the stock slot for real deltas, posts the ledger row and inserts the immutable `stock_adjustments` record in one transaction. Rejects `viewer` with `42501`. |
+| `generate_kit_assembly_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `KIT-YYYY-NNNN` from `public.kit_assembly_number_seq`, padded to at least 4 digits and never truncated. |
+| `generate_stock_adjustment_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `ADJ-YYYY-NNNN` from `public.stock_adjustment_number_seq`, padded to at least 4 digits and never truncated. |
 
-Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `grn_records_append_only` (`goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`), `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `products_prevent_delete_referenced_by_po`, `packaging_materials_prevent_delete_referenced_by_po`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `purchase_orders_validate`, `purchase_orders_validate_delete`, `purchase_order_items_validate`, `purchase_order_items_recalculate_totals`, `set_updated_at`.
+Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `grn_records_append_only` (`goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`), `inventory_audit_records_append_only` (`kit_assemblies`, `kit_assembly_consumptions`, `stock_adjustments`), `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `products_prevent_delete_referenced_by_po`, `packaging_materials_prevent_delete_referenced_by_po`, `products_prevent_delete_referenced_by_inventory_audit`, `packaging_materials_prevent_delete_referenced_by_inventory_audit`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `purchase_orders_validate`, `purchase_orders_validate_delete`, `purchase_order_items_validate`, `purchase_order_items_recalculate_totals`, `set_updated_at`.
 
 PO state machine: `draft → approved | cancelled`, `approved → sent | cancelled`, `sent → partially_received | closed | cancelled`, `partially_received → closed`; `closed` and `cancelled` are terminal. Cancelling after release requires every line to have `received_qty = 0`. `po_number` and `created_by` are immutable, and `po_type` / `supplier_id` / `delivery_location_id` / `order_date` / `expected_delivery_date` / `notes` freeze once the PO leaves `draft`.
 
@@ -458,6 +588,7 @@ Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are
 - GRN (Gate 2) domain errors pass through verbatim: `"Only sent or partially received purchase orders can be received via GRN (current status: …)"`, `"A received date is required for a goods receipt note"`, `"Received date … cannot be before the purchase order date …"`, `"Delivery location … is inactive; update the purchase order first"`, `"Supplier … does not have a linked factory location"`, `"Factory location … is inactive; update the supplier first"`, `"A goods receipt note needs at least one line item"`, `"Duplicate purchase order line … in the goods receipt note"`, `"Purchase order line … does not belong to purchase order …"`, `"received_qty must be a non-negative whole number for line …"`, `"damaged_qty must be a non-negative whole number for line …"`, `"packaging_wastage_qty must be a non-negative whole number for line …"`, `"Each GRN line must record at least one received or damaged unit (line …)"`, `"Received quantity exceeds remaining ordered quantity for line … (ordered …, already received …, submitting …)"`, `"Pack-on-order combo kits cannot be received via GRN; receive their components instead"`, `"Batch number is required for product line …"`, `"Expiry date is required for product line …"`, `"Expiry date must be on or after the manufacture date for line …"`, `"batch_mrp must be a non-negative finite amount with at most 2 decimals for line …"`, `"Batch MRP must be a finite amount for line …"`, `"Batch MRP must be greater than zero for line …"`, `"Packaging is not batch-tracked; batch fields must be empty for line …"`, `"Packaging lines cannot record packaging wastage for line …"`, `"Batch … already exists with different manufacture date, expiry date or MRP"`, `"Insufficient factory packaging: <code> (<name>) requires <n> but only <available> available at the factory"`.
 - Gate 2 integrity errors: `"received_qty can only be updated via submit_grn()"` (`42501`, direct received-qty write) and `"received_qty must match recorded GRN receipts"` (`22023`). Purchase lines also reject `"Pack-on-order combo kits cannot be ordered on a purchase order; order their component products instead"` (`22023`).
 - GRN naming/validation messages: `"Invalid goods receipt note id."`, `"Goods receipt note not found."`, `"Purchase order line does not belong to this purchase order."`, `"Each purchase order line may only appear once on a GRN."`, `"Supplier does not have a linked factory location."`, `"Only sent or partially received purchase orders can be received via GRN."`
+- Sprint 6 (transfer / kit assembly / Gate 3) domain errors pass through verbatim: `"Distributor transfers must start at the main office"`, `"Distributor transfers must end at a distributor consignment location"`, `"Expired batch … cannot be transferred to a distributor"`, `"Pack-on-order combo kits cannot be transferred; transfer their component products instead"`, `"A kit batch number is required"`, `"Kit assembly must happen at the main office"`, `"Only combo kits can be assembled"`, `"Only pre-packed combo kits can be assembled; pack-on-order kits are assembled at dispatch"`, `"batch_mrp must be a positive finite amount with at most 2 decimals"`, `"Batch MRP must be greater than zero"`, `"Component … is under-allocated (required …, allocated …)"`, `"Component … is over-allocated (required …, allocated …)"`, `"Component … has no batch allocation for this assembly"`, `"Component … is not part of kit …"`, `"Component batch … is expired or expires before the kit manufacture date"`, `"Duplicate allocation for component … and batch …"`, `"Kit batch … already exists with different manufacture date, expiry date or MRP"`, `"An inspection note is required for manual stock adjustments"`, `"Marketplace RTO inspections apply to finished products only"`, `"Marketplace RTO inspections must be recorded at the main office"`, `"Expired returns cannot be restocked; record as marketplace_rto_damaged instead"`, `"A product batch is required for stock adjustments"`, `"Packaging adjustments cannot reference a product batch"`, `"Pack-on-order combo kits cannot be adjusted; adjust their component products instead"`, `"Cannot delete product because it is referenced by a stock adjustment or kit assembly. Deactivate it instead."`, `"Cannot delete packaging material because it is referenced by a stock adjustment or kit assembly. Deactivate it instead."`
 - Anything else (duplicate key, FK in use, RLS denial, CHECK failure) is replaced by `toSafeActionError()` with one of: `"A record with these details already exists."`, `"This record is still referenced by other data and cannot be changed."`, `"You do not have permission to perform this action."`, `"Some of the submitted values are invalid."`, `"A required field is missing."`, or the action's own fallback. Raw constraint/table/policy names are never returned.
 
 **Behaviour the UI must respect**
@@ -483,3 +614,13 @@ Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are
 - `getReorderQueue()` items now carry `last_purchase_rate` (newest non-cancelled PO rate, `null` when never ordered) — use it to pre-fill "Generate PO" instead of `0`.
 - `listPurchaseOrders()` supports `offset` for paging and matches supplier names in `search`.
 - Viewers can read neither the GRN tables nor the PO tables; `submit_grn` rejects them with `42501`. Editors can submit GRNs but still cannot approve/release POs or edit masters.
+
+**Sprint 6 (multi-location inventory, distributor transfers, kit assembly, Gate 3)**
+
+- **`/inventory` segmented tabs:** `listFinishedGoodsInventory()` (Main Office + distributor batches), `listPackagingInventory()` (Main Office + factory), `listDistributorInventory()` (consignment locations). All three are readable by `viewer`; the ledger (`listStockMovements()`), transfers, kit assembly and Gate 3 adjustments are admin/editor-only.
+- `viewer` receives `supplier_id` / `supplier_name` = `null` in packaging rows and `buyer_id` / `buyer_name` = `null` in distributor rows (they cannot read `suppliers` / `buyers`). A `buyer_id` filter returns `[]` for viewers.
+- Every batch row carries `days_to_expiry` and `expiry_status` (`'expired'` / `'expiring_soon'` ≤60 days / `'healthy'`); `sku_total_available` compares against `reorder_point` to drive the amber/red low-stock pills. Figma token guidance lives in `DESIGN.md`.
+- **Distributor transfer drawer:** source must be an active Main Office and destination an active distributor consignment; the batch cannot be expired and pack-on-order kits must be transferred via their components. Call `transferDistributorStock()` and pair the legs by `transfer_id`; `listDistributorTransferHistory()` returns the paired history.
+- **Kit assembly drawer:** call `getKitAssemblyPreview(kitProductId, quantity)` on every edit to render the FEFO-suggested component batches, the projected earliest expiry and the kit outer-packaging availability. `can_assemble: false` means the RPC will reject the request. Submit through `assemblePrepackedKits()` only: the kit is committed once the RPC returns, so `error: null` + `detail: null` means show `detail_error` but **never retry**. The kit batch inherits the earliest consumed component expiry.
+- **Gate 3 drawer (RTO inspection / adjustments):** collect a mandatory inspection note; `marketplace_rto_restock` / `marketplace_rto_damaged` apply only to finished goods at the Main Office. `marketplace_rto_damaged` records a zero-delta audit row (stock is unchanged because dispatch already deducted it) — never restock or deduct it again. `listStockAdjustments()` is the audit log.
+- None of the three Sprint 6 tables accepts a direct write: `INSERT`/`UPDATE`/`DELETE` fail with `42501` and the rows are append-only triggers for the table owner too. Deleting a product/packaging material referenced by a Gate 3 row or kit consumption is blocked with `23503`; deactivate instead.
