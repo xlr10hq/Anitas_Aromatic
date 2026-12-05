@@ -17,21 +17,23 @@ import {
   type MovementType,
   type PackagingCategory,
   type ProductType,
+  type StockMovementRow,
 } from "@/types/database";
 
 import { INVENTORY_READ_ROLES, requireInventoryRole, type InventoryClient } from "./auth";
 import {
+  buildPostgrestIlikeOr,
   distributorInventoryFilterSchema,
   finishedGoodsInventoryFilterSchema,
   formatZodError,
   packagingInventoryFilterSchema,
-  sanitizeSearch,
   stockMovementFilterSchema,
   type DistributorInventoryFilter,
   type FinishedGoodsInventoryFilter,
   type PackagingInventoryFilter,
   type StockMovementFilter,
 } from "./schemas";
+import { fetchUpTo, mergeRowsById } from "./search";
 import type {
   ActionResult,
   DistributorInventoryItem,
@@ -40,9 +42,6 @@ import type {
   PackagingInventoryItem,
   StockMovementListItem,
 } from "./types";
-
-/** Free-text lookups are capped so the generated `.or(...)` stays short. */
-const SEARCH_ID_LIMIT = 50;
 
 const STAFF_ROLES = ["admin", "editor"] as const;
 
@@ -170,20 +169,22 @@ function compareStrings(a: string, b: string): number {
 }
 
 /**
- * Loads the locations a `/inventory` tab covers. `location_id` always wins over
- * the coarse scope, so a specific drawer can still show an inactive location.
+ * Loads the locations a `/inventory` tab covers. The scope is always enforced;
+ * `location_id` only narrows it further, so a stale / forged id can never pull
+ * a manufacturer factory into the finished-goods view (or vice versa).
  */
 async function loadScopedLocations(
   supabase: InventoryClient,
   scope: readonly LocationType[],
   locationId?: string,
 ): Promise<{ data: LocationRow[]; error: PostgrestError | null }> {
-  let query = supabase.from("storage_locations").select("id,name,location_type");
+  let query = supabase
+    .from("storage_locations")
+    .select("id,name,location_type")
+    .in("location_type", scope);
 
   if (locationId) {
     query = query.eq("id", locationId);
-  } else {
-    query = query.in("location_type", scope);
   }
 
   const { data, error } = await query.order("name", { ascending: true }).order("id", {
@@ -331,7 +332,7 @@ export async function listFinishedGoodsInventory(
     skuTotals.set(key, (skuTotals.get(key) ?? 0) + (row.on_hand - row.reserved));
   }
 
-  const term = search ? sanitizeSearch(search).toLowerCase() : "";
+  const term = search ? search.trim().toLowerCase() : "";
   const window = expiry_window ?? "all";
   const inStockOnly = only_in_stock ?? true;
 
@@ -556,7 +557,7 @@ export async function listPackagingInventory(
   }
 
   const materialById = new Map(materials.map((material) => [material.id, material] as const));
-  const term = search ? sanitizeSearch(search).toLowerCase() : "";
+  const term = search ? search.trim().toLowerCase() : "";
   const inStockOnly = only_in_stock ?? true;
 
   const rows: PackagingInventoryItem[] = [];
@@ -808,7 +809,7 @@ export async function listDistributorInventory(
     skuTotals.set(key, (skuTotals.get(key) ?? 0) + (row.on_hand - row.reserved));
   }
 
-  const term = search ? sanitizeSearch(search).toLowerCase() : "";
+  const term = search ? search.trim().toLowerCase() : "";
   const window = expiry_window ?? "all";
   const inStockOnly = only_in_stock ?? true;
 
@@ -908,116 +909,162 @@ export async function listStockMovements(
     limit,
     offset,
   } = parsed.data;
-  const term = search ? sanitizeSearch(search) : "";
+  const term = search ? search.trim() : "";
   const pageSize = limit ?? 100;
   const start = offset ?? 0;
 
-  let productMatches: string[] = [];
-  let packagingMatches: string[] = [];
-  let batchMatches: string[] = [];
+  // Every non-search filter is preserved on each branch so the merged,
+  // de-duplicated page keeps the caller's scope.
+  const buildBaseQuery = () => {
+    let query = supabase
+      .from("stock_movements")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false });
 
-  if (term) {
-    const [products, packaging, batches] = await Promise.all([
-      supabase
-        .from("products")
-        .select("id")
-        .or(`name.ilike.%${term}%,sku_code.ilike.%${term}%`)
-        .limit(SEARCH_ID_LIMIT),
-      supabase
-        .from("packaging_materials")
-        .select("id")
-        .or(`name.ilike.%${term}%,packaging_code.ilike.%${term}%`)
-        .limit(SEARCH_ID_LIMIT),
-      supabase.from("batches").select("id").ilike("batch_number", `%${term}%`).limit(SEARCH_ID_LIMIT),
+    if (location_id) {
+      query = query.eq("location_id", location_id);
+    }
+
+    if (item_type) {
+      query = query.eq("item_type", item_type);
+    }
+
+    if (item_id) {
+      query = query.eq("item_id", item_id);
+    }
+
+    if (movement_type) {
+      query = query.eq("movement_type", movement_type);
+    }
+
+    if (date_from) {
+      query = query.gte("created_at", `${date_from}T00:00:00.000Z`);
+    }
+
+    if (date_to) {
+      query = query.lte("created_at", `${date_to}T23:59:59.999Z`);
+    }
+
+    return query;
+  };
+
+  let rows: StockMovementRow[];
+
+  if (!term) {
+    const { data: movements, error: movementsError } = await buildBaseQuery().range(
+      start,
+      start + pageSize - 1,
+    );
+
+    if (movementsError) {
+      return {
+        data: null,
+        error: toSafeActionError(movementsError, "Could not load the stock movement ledger."),
+      };
+    }
+
+    rows = (movements ?? []) as StockMovementRow[];
+  } else {
+    // Resolve 100% of the matching ids (no 50-row truncation) before building
+    // bounded branches, so a deep page never silently misses matches.
+    const [productsResult, packagingResult, batchesResult] = await Promise.all([
+      fetchAllPages<{ id: string }>(() =>
+        supabase
+          .from("products")
+          .select("id")
+          .or(buildPostgrestIlikeOr(["name", "sku_code"], term))
+          .order("id", { ascending: true }),
+      ),
+      fetchAllPages<{ id: string }>(() =>
+        supabase
+          .from("packaging_materials")
+          .select("id")
+          .or(buildPostgrestIlikeOr(["name", "packaging_code"], term))
+          .order("id", { ascending: true }),
+      ),
+      fetchAllPages<{ id: string }>(() =>
+        supabase
+          .from("batches")
+          .select("id")
+          .or(buildPostgrestIlikeOr(["batch_number"], term))
+          .order("id", { ascending: true }),
+      ),
     ]);
 
-    if (products.error) {
+    if (productsResult.error) {
       return {
         data: null,
-        error: toSafeActionError(products.error, "Could not search products."),
+        error: toSafeActionError(productsResult.error, "Could not search products."),
       };
     }
 
-    if (packaging.error) {
+    if (packagingResult.error) {
       return {
         data: null,
-        error: toSafeActionError(packaging.error, "Could not search packaging materials."),
+        error: toSafeActionError(packagingResult.error, "Could not search packaging materials."),
       };
     }
 
-    if (batches.error) {
+    if (batchesResult.error) {
       return {
         data: null,
-        error: toSafeActionError(batches.error, "Could not search batches."),
+        error: toSafeActionError(batchesResult.error, "Could not search batches."),
       };
     }
 
-    productMatches = (products.data ?? []).map((row) => row.id);
-    packagingMatches = (packaging.data ?? []).map((row) => row.id);
-    batchMatches = (batches.data ?? []).map((row) => row.id);
-  }
+    const productIds = productsResult.data.map((row) => row.id);
+    const packagingIds = packagingResult.data.map((row) => row.id);
+    const batchIds = batchesResult.data.map((row) => row.id);
+    const wanted = start + pageSize;
 
-  let query = supabase
-    .from("stock_movements")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false });
+    const branches = [
+      fetchUpTo<StockMovementRow>(
+        () => buildBaseQuery().or(buildPostgrestIlikeOr(["notes"], term)),
+        wanted,
+      ),
+    ];
 
-  if (location_id) {
-    query = query.eq("location_id", location_id);
-  }
-
-  if (item_type) {
-    query = query.eq("item_type", item_type);
-  }
-
-  if (item_id) {
-    query = query.eq("item_id", item_id);
-  }
-
-  if (movement_type) {
-    query = query.eq("movement_type", movement_type);
-  }
-
-  if (date_from) {
-    query = query.gte("created_at", `${date_from}T00:00:00.000Z`);
-  }
-
-  if (date_to) {
-    query = query.lte("created_at", `${date_to}T23:59:59.999Z`);
-  }
-
-  if (term) {
-    const orParts = [`notes.ilike.%${term}%`];
-
-    if (productMatches.length > 0) {
-      orParts.push(`and(item_type.eq.product,item_id.in.(${productMatches.join(",")}))`);
+    for (const chunk of chunkArray(productIds)) {
+      branches.push(
+        fetchUpTo<StockMovementRow>(
+          () => buildBaseQuery().eq("item_type", "product").in("item_id", chunk),
+          wanted,
+        ),
+      );
     }
 
-    if (packagingMatches.length > 0) {
-      orParts.push(`and(item_type.eq.packaging,item_id.in.(${packagingMatches.join(",")}))`);
+    for (const chunk of chunkArray(packagingIds)) {
+      branches.push(
+        fetchUpTo<StockMovementRow>(
+          () => buildBaseQuery().eq("item_type", "packaging").in("item_id", chunk),
+          wanted,
+        ),
+      );
     }
 
-    if (batchMatches.length > 0) {
-      orParts.push(`batch_id.in.(${batchMatches.join(",")})`);
+    for (const chunk of chunkArray(batchIds)) {
+      branches.push(
+        fetchUpTo<StockMovementRow>(() => buildBaseQuery().in("batch_id", chunk), wanted),
+      );
     }
 
-    query = query.or(orParts.join(","));
+    const branchResults = await Promise.all(branches);
+
+    for (const branch of branchResults) {
+      if (branch.error) {
+        return {
+          data: null,
+          error: toSafeActionError(branch.error, "Could not load the stock movement ledger."),
+        };
+      }
+    }
+
+    rows = mergeRowsById(branchResults.flatMap((branch) => branch.data)).slice(
+      start,
+      start + pageSize,
+    );
   }
-
-  const { data: movements, error: movementsError } = await query.range(
-    start,
-    start + pageSize - 1,
-  );
-
-  if (movementsError) {
-    return {
-      data: null,
-      error: toSafeActionError(movementsError, "Could not load the stock movement ledger."),
-    };
-  }
-
-  const rows = movements ?? [];
 
   if (rows.length === 0) {
     return { data: [], error: null };

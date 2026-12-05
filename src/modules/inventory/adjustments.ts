@@ -8,12 +8,13 @@ import type { ItemType, StockAdjustmentReason } from "@/types/database";
 import { requireInventoryRole, type InventoryClient } from "./auth";
 import {
   adjustStockManuallySchema,
+  buildPostgrestIlikeOr,
   formatZodError,
-  sanitizeSearch,
   stockAdjustmentFilterSchema,
   type AdjustStockManuallyInput,
   type StockAdjustmentFilter,
 } from "./schemas";
+import { fetchUpTo, mergeRowsById } from "./search";
 import type {
   ActionResult,
   AdjustStockManuallyResult,
@@ -21,7 +22,6 @@ import type {
 } from "./types";
 
 const STAFF_ROLES = ["admin", "editor"] as const;
-const SEARCH_ID_LIMIT = 50;
 
 interface StockAdjustmentRowShape {
   id: string;
@@ -39,6 +39,9 @@ interface StockAdjustmentRowShape {
   adjusted_by: string;
   created_at: string;
 }
+
+const ADJUSTMENT_SELECT =
+  "id,adjustment_number,location_id,item_type,item_id,batch_id,reason_code,quantity,quantity_change,stock_movement_id,external_reference,notes,adjusted_by,created_at";
 
 async function fetchAllPagesChunked<T>(
   ids: readonly string[],
@@ -312,96 +315,158 @@ export async function listStockAdjustments(
   }
 
   const { location_id, reason_code, item_type, search, limit, offset } = parsed.data;
-  const term = search ? sanitizeSearch(search) : "";
+  const term = search ? search.trim() : "";
   const pageSize = limit ?? 50;
   const start = offset ?? 0;
 
-  let productMatches: string[] = [];
-  let packagingMatches: string[] = [];
+  // Every non-search filter is preserved on each branch so the merged,
+  // de-duplicated page keeps the caller's scope.
+  const buildBaseQuery = () => {
+    let query = supabase
+      .from("stock_adjustments")
+      .select(ADJUSTMENT_SELECT)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false });
 
-  if (term) {
-    const [products, packaging] = await Promise.all([
-      supabase
-        .from("products")
-        .select("id")
-        .or(`name.ilike.%${term}%,sku_code.ilike.%${term}%`)
-        .limit(SEARCH_ID_LIMIT),
-      supabase
-        .from("packaging_materials")
-        .select("id")
-        .or(`name.ilike.%${term}%,packaging_code.ilike.%${term}%`)
-        .limit(SEARCH_ID_LIMIT),
+    if (location_id) {
+      query = query.eq("location_id", location_id);
+    }
+
+    if (reason_code) {
+      query = query.eq("reason_code", reason_code);
+    }
+
+    if (item_type) {
+      query = query.eq("item_type", item_type);
+    }
+
+    return query;
+  };
+
+  let rows: StockAdjustmentRowShape[];
+
+  if (!term) {
+    const { data, error } = await buildBaseQuery().range(start, start + pageSize - 1);
+
+    if (error) {
+      return {
+        data: null,
+        error: toSafeActionError(error, "Could not load the stock adjustment log."),
+      };
+    }
+
+    rows = (data ?? []) as StockAdjustmentRowShape[];
+  } else {
+    // Resolve 100% of the matching ids (no 50-row truncation) before building
+    // bounded branches, so a deep page never silently misses matches.
+    const [productsResult, packagingResult, batchesResult] = await Promise.all([
+      fetchAllPages<{ id: string }>(() =>
+        supabase
+          .from("products")
+          .select("id")
+          .or(buildPostgrestIlikeOr(["name", "sku_code"], term))
+          .order("id", { ascending: true }),
+      ),
+      fetchAllPages<{ id: string }>(() =>
+        supabase
+          .from("packaging_materials")
+          .select("id")
+          .or(buildPostgrestIlikeOr(["name", "packaging_code"], term))
+          .order("id", { ascending: true }),
+      ),
+      fetchAllPages<{ id: string }>(() =>
+        supabase
+          .from("batches")
+          .select("id")
+          .or(buildPostgrestIlikeOr(["batch_number"], term))
+          .order("id", { ascending: true }),
+      ),
     ]);
 
-    if (products.error) {
+    if (productsResult.error) {
       return {
         data: null,
-        error: toSafeActionError(products.error, "Could not search products."),
+        error: toSafeActionError(productsResult.error, "Could not search products."),
       };
     }
 
-    if (packaging.error) {
+    if (packagingResult.error) {
       return {
         data: null,
-        error: toSafeActionError(packaging.error, "Could not search packaging materials."),
+        error: toSafeActionError(packagingResult.error, "Could not search packaging materials."),
       };
     }
 
-    productMatches = (products.data ?? []).map((row) => row.id);
-    packagingMatches = (packaging.data ?? []).map((row) => row.id);
-  }
+    if (batchesResult.error) {
+      return {
+        data: null,
+        error: toSafeActionError(batchesResult.error, "Could not search batches."),
+      };
+    }
 
-  let query = supabase
-    .from("stock_adjustments")
-    .select(
-      "id,adjustment_number,location_id,item_type,item_id,batch_id,reason_code,quantity,quantity_change,stock_movement_id,external_reference,notes,adjusted_by,created_at",
-    )
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false });
+    const productIds = productsResult.data.map((row) => row.id);
+    const packagingIds = packagingResult.data.map((row) => row.id);
+    const batchIds = batchesResult.data.map((row) => row.id);
+    const wanted = start + pageSize;
 
-  if (location_id) {
-    query = query.eq("location_id", location_id);
-  }
-
-  if (reason_code) {
-    query = query.eq("reason_code", reason_code);
-  }
-
-  if (item_type) {
-    query = query.eq("item_type", item_type);
-  }
-
-  if (term) {
-    const orParts = [
-      `adjustment_number.ilike.%${term}%`,
-      `external_reference.ilike.%${term}%`,
-      `notes.ilike.%${term}%`,
+    const branches = [
+      fetchUpTo<StockAdjustmentRowShape>(
+        () =>
+          buildBaseQuery().or(
+            buildPostgrestIlikeOr(
+              ["adjustment_number", "external_reference", "notes"],
+              term,
+            ),
+          ),
+        wanted,
+      ),
     ];
 
-    if (productMatches.length > 0) {
-      orParts.push(`and(item_type.eq.product,item_id.in.(${productMatches.join(",")}))`);
+    for (const chunk of chunkArray(productIds)) {
+      branches.push(
+        fetchUpTo<StockAdjustmentRowShape>(
+          () => buildBaseQuery().eq("item_type", "product").in("item_id", chunk),
+          wanted,
+        ),
+      );
     }
 
-    if (packagingMatches.length > 0) {
-      orParts.push(`and(item_type.eq.packaging,item_id.in.(${packagingMatches.join(",")}))`);
+    for (const chunk of chunkArray(packagingIds)) {
+      branches.push(
+        fetchUpTo<StockAdjustmentRowShape>(
+          () => buildBaseQuery().eq("item_type", "packaging").in("item_id", chunk),
+          wanted,
+        ),
+      );
     }
 
-    query = query.or(orParts.join(","));
+    for (const chunk of chunkArray(batchIds)) {
+      branches.push(
+        fetchUpTo<StockAdjustmentRowShape>(
+          () => buildBaseQuery().in("batch_id", chunk),
+          wanted,
+        ),
+      );
+    }
+
+    const branchResults = await Promise.all(branches);
+
+    for (const branch of branchResults) {
+      if (branch.error) {
+        return {
+          data: null,
+          error: toSafeActionError(branch.error, "Could not load the stock adjustment log."),
+        };
+      }
+    }
+
+    rows = mergeRowsById(branchResults.flatMap((branch) => branch.data)).slice(
+      start,
+      start + pageSize,
+    );
   }
 
-  const { data, error } = await query.range(start, start + pageSize - 1);
-
-  if (error) {
-    return {
-      data: null,
-      error: toSafeActionError(error, "Could not load the stock adjustment log."),
-    };
-  }
-
-  const decorated = await decorateAdjustments(
-    supabase,
-    (data ?? []) as StockAdjustmentRowShape[],
-  );
+  const decorated = await decorateAdjustments(supabase, rows);
 
   if (decorated.error) {
     return {

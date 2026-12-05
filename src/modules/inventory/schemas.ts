@@ -73,9 +73,38 @@ const positiveInteger = (label: string) =>
     .positive(`${label} must be greater than zero`)
     .max(1_000_000, `${label} is too large`);
 
-/** Commas/parentheses would break PostgREST's `or=()` filter syntax. */
+/**
+ * Legacy in-memory/PostgREST sanitiser kept for compatibility.
+ *
+ * Inventory searches no longer strip SKU characters: use
+ * `buildPostgrestIlikeOr()` for `.or(...)` filters and compare
+ * `search.trim().toLowerCase()` in memory so real EAN-13 codes such as
+ * `8906127050060(1)` still match.
+ */
 export function sanitizeSearch(value: string): string {
   return value.replace(/[(),%_]/g, " ").trim();
+}
+
+/**
+ * Builds a PostgREST `or=(...)` body for literal ILIKE searches.
+ *
+ * The pattern is escaped for PostgreSQL `ILIKE` (`\`, `%`, `_`), has control
+ * characters stripped, escapes embedded double quotes, and is wrapped in
+ * PostgREST double quotes. That makes parentheses / commas search literally
+ * without breaking `.or(...)` syntax and blocks filter injection.
+ */
+export function buildPostgrestIlikeOr(columns: readonly string[], rawTerm: string): string {
+  const escaped = rawTerm
+    .trim()
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/\\/g, "\\\\")
+    .replace(/%/g, "\\%")
+    .replace(/_/g, "\\_")
+    .replace(/"/g, '\\"');
+
+  const pattern = `%${escaped}%`;
+
+  return columns.map((column) => `${column}.ilike."${pattern}"`).join(",");
 }
 
 const limitSchema = z.number().int().min(1).max(500).optional();

@@ -3,18 +3,24 @@
 import { createClient } from "@/lib/supabase/server";
 import { toSafeActionError } from "@/modules/shared/errors";
 import { chunkArray, fetchAllPages, type PageableQuery } from "@/modules/shared/pagination";
-import type { ItemType, KitPackingMode, ProductType } from "@/types/database";
+import type {
+  ItemType,
+  KitAssemblyRow,
+  KitPackingMode,
+  ProductType,
+} from "@/types/database";
 
 import { requireInventoryRole, type InventoryClient } from "./auth";
 import {
   assemblePrepackedKitsSchema,
+  buildPostgrestIlikeOr,
   formatZodError,
   kitAssemblyFilterSchema,
   kitAssemblyPreviewInputSchema,
-  sanitizeSearch,
   type AssemblePrepackedKitsInput,
   type KitAssemblyFilter,
 } from "./schemas";
+import { fetchUpTo, mergeRowsById } from "./search";
 import type {
   ActionResult,
   AssemblePrepackedKitsResult,
@@ -27,7 +33,6 @@ import type {
 } from "./types";
 
 const STAFF_ROLES = ["admin", "editor"] as const;
-const SEARCH_ID_LIMIT = 50;
 
 async function fetchAllPagesChunked<T>(
   ids: readonly string[],
@@ -237,6 +242,10 @@ export async function getKitAssemblyPreview(
     return { data: null, error: "Product not found." };
   }
 
+  if (kit.is_active !== true) {
+    return { data: null, error: `Product ${kit.id} is inactive` };
+  }
+
   if (kit.product_type !== "combo_kit" || kit.kit_packing_mode !== "pre_packed") {
     return {
       data: null,
@@ -287,10 +296,11 @@ export async function getKitAssemblyPreview(
     id: string;
     sku_code: string;
     name: string;
+    is_active: boolean;
   }>(componentIds, (chunk) =>
     supabase
       .from("products")
-      .select("id,sku_code,name")
+      .select("id,sku_code,name,is_active")
       .in("id", chunk)
       .order("id", { ascending: true }),
   );
@@ -450,6 +460,7 @@ export async function getKitAssemblyPreview(
       component_product_id: link.component_product_id,
       sku_code: product?.sku_code ?? "",
       name: product?.name ?? "",
+      is_active: product?.is_active === true,
       qty_per_kit: link.qty_per_kit,
       required_qty: requiredQty,
       available_qty: availableQty,
@@ -485,10 +496,11 @@ export async function getKitAssemblyPreview(
         packaging_code: string;
         name: string;
         unit_of_measure: string;
+        is_active: boolean;
       }>(materialIds, (chunk) =>
         supabase
           .from("packaging_materials")
-          .select("id,packaging_code,name,unit_of_measure")
+          .select("id,packaging_code,name,unit_of_measure,is_active")
           .in("id", chunk)
           .order("id", { ascending: true }),
       ),
@@ -544,6 +556,7 @@ export async function getKitAssemblyPreview(
         packaging_code: material?.packaging_code ?? "",
         name: material?.name ?? "",
         unit_of_measure: material?.unit_of_measure ?? "pcs",
+        is_active: material?.is_active === true,
         qty_per_unit: link.qty_per_unit,
         required_qty: requiredQty,
         available_qty: availableQty,
@@ -553,9 +566,10 @@ export async function getKitAssemblyPreview(
   }
 
   const canAssemble =
+    kit.is_active === true &&
     components.length > 0 &&
-    components.every((component) => component.can_allocate) &&
-    packaging.every((line) => line.sufficient);
+    components.every((component) => component.is_active && component.can_allocate) &&
+    packaging.every((line) => line.is_active && line.sufficient);
 
   return {
     data: {
@@ -746,18 +760,58 @@ export async function listKitAssemblies(
   }
 
   const { kit_product_id, location_id, search, limit, offset } = parsed.data;
-  const term = search ? sanitizeSearch(search) : "";
+  const term = search ? search.trim() : "";
   const pageSize = limit ?? 50;
   const start = offset ?? 0;
 
-  let matchingKitIds: string[] = [];
+  // Every non-search filter is preserved on each branch so the merged,
+  // de-duplicated page keeps the caller's scope.
+  const buildBaseQuery = () => {
+    let query = supabase
+      .from("kit_assemblies")
+      .select(
+        "id,assembly_number,kit_product_id,kit_batch_id,location_id,quantity_assembled,kit_in_movement_id,notes,assembled_by,created_at",
+      )
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false });
 
-  if (term) {
-    const kitsResult = await supabase
-      .from("products")
-      .select("id")
-      .or(`name.ilike.%${term}%,sku_code.ilike.%${term}%`)
-      .limit(SEARCH_ID_LIMIT);
+    if (kit_product_id) {
+      query = query.eq("kit_product_id", kit_product_id);
+    }
+
+    if (location_id) {
+      query = query.eq("location_id", location_id);
+    }
+
+    return query;
+  };
+
+  let rows: KitAssemblyRow[];
+
+  if (!term) {
+    const { data: assemblies, error: assembliesError } = await buildBaseQuery().range(
+      start,
+      start + pageSize - 1,
+    );
+
+    if (assembliesError) {
+      return {
+        data: null,
+        error: toSafeActionError(assembliesError, "Could not load the kit assembly history."),
+      };
+    }
+
+    rows = (assemblies ?? []) as KitAssemblyRow[];
+  } else {
+    // Resolve 100% of the matching kit ids (no 50-row truncation) before
+    // building bounded branches, so a deep page never silently misses matches.
+    const kitsResult = await fetchAllPages<{ id: string }>(() =>
+      supabase
+        .from("products")
+        .select("id")
+        .or(buildPostgrestIlikeOr(["name", "sku_code"], term))
+        .order("id", { ascending: true }),
+    );
 
     if (kitsResult.error) {
       return {
@@ -766,48 +820,45 @@ export async function listKitAssemblies(
       };
     }
 
-    matchingKitIds = (kitsResult.data ?? []).map((kit) => kit.id);
-  }
+    const matchingKitIds = kitsResult.data.map((kit) => kit.id);
+    const wanted = start + pageSize;
 
-  let query = supabase
-    .from("kit_assemblies")
-    .select(
-      "id,assembly_number,kit_product_id,kit_batch_id,location_id,quantity_assembled,kit_in_movement_id,notes,assembled_by,created_at",
-    )
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: false });
+    const branches = [
+      fetchUpTo<KitAssemblyRow>(
+        () =>
+          buildBaseQuery().or(buildPostgrestIlikeOr(["assembly_number", "notes"], term)),
+        wanted,
+      ),
+    ];
 
-  if (kit_product_id) {
-    query = query.eq("kit_product_id", kit_product_id);
-  }
-
-  if (location_id) {
-    query = query.eq("location_id", location_id);
-  }
-
-  if (term) {
-    const orParts = [`assembly_number.ilike.%${term}%`];
-
-    if (matchingKitIds.length > 0) {
-      orParts.push(`kit_product_id.in.(${matchingKitIds.join(",")})`);
+    for (const chunk of chunkArray(matchingKitIds)) {
+      branches.push(
+        fetchUpTo<KitAssemblyRow>(
+          () => buildBaseQuery().in("kit_product_id", chunk),
+          wanted,
+        ),
+      );
     }
 
-    query = query.or(orParts.join(","));
+    const branchResults = await Promise.all(branches);
+
+    for (const branch of branchResults) {
+      if (branch.error) {
+        return {
+          data: null,
+          error: toSafeActionError(
+            branch.error,
+            "Could not load the kit assembly history.",
+          ),
+        };
+      }
+    }
+
+    rows = mergeRowsById(branchResults.flatMap((branch) => branch.data)).slice(
+      start,
+      start + pageSize,
+    );
   }
-
-  const { data: assemblies, error: assembliesError } = await query.range(
-    start,
-    start + pageSize - 1,
-  );
-
-  if (assembliesError) {
-    return {
-      data: null,
-      error: toSafeActionError(assembliesError, "Could not load the kit assembly history."),
-    };
-  }
-
-  const rows = assemblies ?? [];
 
   if (rows.length === 0) {
     return { data: [], error: null };

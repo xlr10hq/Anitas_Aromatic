@@ -977,12 +977,14 @@ begin
     raise exception 'p_quantity must be greater than zero' using errcode = '22023';
   end if;
 
-  v_clean_notes := btrim(coalesce(p_notes, ''));
-
-  if v_clean_notes = '' then
+  -- Gate 3: a whitespace-only inspection note is never acceptable. Reject it
+  -- before any lock is taken or any movement can be posted.
+  if btrim(coalesce(p_notes, '')) = '' then
     raise exception 'An inspection note is required for manual stock adjustments'
       using errcode = '22023';
   end if;
+
+  v_clean_notes := btrim(p_notes);
 
   -- 4.3 Location: active, and RTO inspections are Main Office / finished goods.
   select location_type, is_active

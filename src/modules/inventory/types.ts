@@ -172,6 +172,7 @@ export type KitComponentPreview = {
   component_product_id: string;
   sku_code: string;
   name: string;
+  is_active: boolean;
   qty_per_kit: number;
   required_qty: number;
   available_qty: number;
@@ -185,6 +186,7 @@ export type KitPackagingPreview = {
   packaging_code: string;
   name: string;
   unit_of_measure: string;
+  is_active: boolean;
   qty_per_unit: number;
   required_qty: number;
   available_qty: number;
