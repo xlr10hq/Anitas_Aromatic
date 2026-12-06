@@ -42,6 +42,12 @@ type InventoryView = "finished" | "packaging" | "consignment";
 
 const PAGE_CAP = 500;
 
+export interface InventoryTabErrors {
+  finished: string | null;
+  packaging: string | null;
+  consignment: string | null;
+}
+
 export interface InventoryScreenProps {
   initialTab: InventoryView;
   finishedGoods: FinishedGoodsInventoryItem[];
@@ -51,7 +57,10 @@ export interface InventoryScreenProps {
   products: ProductListItem[];
   packagingMaterials: PackagingMaterialListItem[];
   canTransfer: boolean;
-  initialError: string | null;
+  /** Load error per URL-backed tab; only the active tab's error is shown. */
+  errors: InventoryTabErrors;
+  /** Failure of a drawer lookup (locations/products/materials), when writable. */
+  lookupError: string | null;
 }
 
 export function InventoryScreen({
@@ -63,12 +72,12 @@ export function InventoryScreen({
   products,
   packagingMaterials,
   canTransfer,
-  initialError,
+  errors,
+  lookupError,
 }: InventoryScreenProps) {
   const router = useRouter();
   const pathname = usePathname();
   const [view, setView] = useState<InventoryView>(initialTab);
-  const [error] = useState(initialError);
   const [notice, setNotice] = useState<string | null>(null);
   const [transfer, setTransfer] = useState(false);
   const [distributorTransfer, setDistributorTransfer] = useState(false);
@@ -93,6 +102,10 @@ export function InventoryScreen({
   );
 
   const tabLoading = view !== initialTab;
+  // Derived from the current props every render: a tab's error can never go
+  // stale or leak into a different tab, and is hidden while its fetch is in
+  // flight.
+  const activeError = tabLoading ? null : errors[view];
   const finishedCapped = finishedGoods.length >= PAGE_CAP;
   const packagingCapped = packaging.length >= PAGE_CAP;
   const distributorCapped = distributorRows.length >= PAGE_CAP;
@@ -195,9 +208,15 @@ export function InventoryScreen({
         }
       />
 
-      {error ? (
+      {activeError ? (
         <InlineNotice tone="critical" title="Could not load inventory">
-          {error}
+          {activeError}
+        </InlineNotice>
+      ) : null}
+
+      {canTransfer && lookupError ? (
+        <InlineNotice tone="warning" title="Some drawer data could not load">
+          {lookupError}
         </InlineNotice>
       ) : null}
 
@@ -268,6 +287,7 @@ export function InventoryScreen({
         <TransferDistributorDrawer
           open
           locations={locations}
+          products={products}
           onClose={() => setDistributorTransfer(false)}
           onSaved={handleDistributorSaved}
         />

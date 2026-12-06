@@ -23,15 +23,17 @@ import {
   uncertainStorageKey,
 } from "@/components/inventory/uncertain-submit";
 import {
+  STOCK_REASON_LABELS,
   STOCK_REASON_OPTIONS,
   stockAdjustmentDirectionLabel,
 } from "@/lib/inventory";
-import { adjustStockManually } from "@/modules/inventory/adjustments";
+import { adjustStockManually, listStockAdjustments } from "@/modules/inventory/adjustments";
 import { listFinishedGoodsInventory } from "@/modules/inventory/balances";
 import { adjustStockManuallySchema } from "@/modules/inventory/schemas";
 import type {
   AdjustStockManuallyResult,
   FinishedGoodsInventoryItem,
+  StockAdjustmentListItem,
 } from "@/modules/inventory/types";
 import type {
   PackagingMaterialListItem,
@@ -62,6 +64,21 @@ const RTO_REASONS: readonly StockAdjustmentReason[] = [
   "marketplace_rto_restock",
   "marketplace_rto_damaged",
 ];
+
+function formatAuditTime(value: string): string {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
 
 export function StockAdjustmentDrawer({
   open,
@@ -95,6 +112,10 @@ export function StockAdjustmentDrawer({
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [batchCapped, setBatchCapped] = useState(false);
+  const [auditRows, setAuditRows] = useState<StockAdjustmentListItem[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditToken, setAuditToken] = useState(0);
 
   useEffect(() => {
     if (!open) {
@@ -117,8 +138,13 @@ export function StockAdjustmentDrawer({
     setFieldErrors({});
   }, [open, mainOffice?.id]);
 
+  const selectedProduct =
+    itemType === "product"
+      ? (products.find((product) => product.id === itemId) ?? null)
+      : null;
+
   useEffect(() => {
-    if (!open || !locationId) {
+    if (!open || !locationId || !itemId || !selectedProduct) {
       setLocationBatches([]);
       setBatchError(null);
       setBatchCapped(false);
@@ -131,9 +157,13 @@ export function StockAdjustmentDrawer({
     setBatchError(null);
     setLocationBatches([]);
 
+    // The contract has no product_id filter, so scope by the SKU search to
+    // stop other products' batches from crowding this product out of the cap.
+    // Zero-balance rows stay visible for RTO restocks.
     listFinishedGoodsInventory({
       location_id: locationId,
       only_in_stock: false,
+      search: selectedProduct.sku_code,
       limit: 500,
     })
       .then((result) => {
@@ -145,12 +175,14 @@ export function StockAdjustmentDrawer({
           setLocationBatches([]);
           setBatchCapped(false);
           setBatchError(
-            formatMasterError(result.error, "Could not load batches for this location."),
+            formatMasterError(result.error, "Could not load batches for this product."),
           );
           return;
         }
 
-        setLocationBatches(result.data);
+        setLocationBatches(
+          result.data.filter((row) => row.product_id === selectedProduct.id),
+        );
         setBatchCapped(result.data.length >= 500);
       })
       .catch((cause) => {
@@ -158,7 +190,7 @@ export function StockAdjustmentDrawer({
           setLocationBatches([]);
           setBatchCapped(false);
           setBatchError(
-            formatMasterError(cause, "Could not load batches for this location."),
+            formatMasterError(cause, "Could not load batches for this product."),
           );
         }
       })
@@ -171,7 +203,51 @@ export function StockAdjustmentDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, locationId]);
+  }, [open, locationId, itemId, selectedProduct]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    let cancelled = false;
+    setAuditLoading(true);
+    setAuditError(null);
+
+    listStockAdjustments({ limit: 5 })
+      .then((result) => {
+        if (cancelled) {
+          return;
+        }
+
+        if (result.error || !result.data) {
+          setAuditRows([]);
+          setAuditError(
+            formatMasterError(result.error, "Could not load the adjustment audit log."),
+          );
+          return;
+        }
+
+        setAuditRows(result.data);
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setAuditRows([]);
+          setAuditError(
+            formatMasterError(cause, "Could not load the adjustment audit log."),
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAuditLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, auditToken]);
 
   const items = itemType === "product" ? products : packagingMaterials;
   const selectedItem = items.find((item) => item.id === itemId) ?? null;
@@ -329,12 +405,14 @@ export function StockAdjustmentDrawer({
       return;
     }
 
+    setUncertainSubmission(lockKey, true);
     setPending(true);
 
     try {
       const result = await adjustStockManually(parsed.data);
 
       if (result.error || !result.data) {
+        setUncertainSubmission(lockKey, false);
         setError(formatMasterError(result.error, "Could not record the stock adjustment."));
         return;
       }
@@ -343,6 +421,7 @@ export function StockAdjustmentDrawer({
       setSubmitted(result.data);
       setUncertain(false);
       setReconcile(false);
+      setAuditToken((token) => token + 1);
       router.refresh();
       onSaved({
         result: result.data,
@@ -521,47 +600,50 @@ export function StockAdjustmentDrawer({
             {itemType === "product" ? (
               <>
                 <FormField
-                label="Batch"
-                htmlFor={`${formId}-batch`}
-                required
-                error={fieldErrors.batch_id}
-                hint={
-                  itemId && itemBatches.length === 0
-                    ? "No batch exists for this product at this location."
-                    : "Batches at this location are listed, including zero balances for RTO restocks."
-                }
-              >
-                <SelectInput
-                  id={`${formId}-batch`}
-                  value={batchId}
-                  onChange={(event) => {
-                    setBatchId(event.target.value);
-                  }}
-                  disabled={!itemId || batchLoading}
+                  label="Batch"
+                  htmlFor={`${formId}-batch`}
+                  required
+                  error={fieldErrors.batch_id}
+                  hint={
+                    itemId && itemBatches.length === 0
+                      ? "No batch exists for this product at this location."
+                      : "Batches for this product at this location are listed, including zero balances for RTO restocks."
+                  }
                 >
-                  <option value="">Select batch</option>
-                  {itemBatches.map((batch) => (
-                    <option key={batch.batch_id} value={batch.batch_id}>
-                      {batch.batch_number} · {batch.available} available · expires{" "}
-                      {formatDateOnly(batch.expiry_date)}
-                    </option>
-                  ))}
-                </SelectInput>
-              </FormField>
+                  <SelectInput
+                    id={`${formId}-batch`}
+                    value={batchId}
+                    onChange={(event) => {
+                      setBatchId(event.target.value);
+                    }}
+                    disabled={!itemId || batchLoading}
+                  >
+                    <option value="">Select batch</option>
+                    {itemBatches.map((batch) => (
+                      <option key={batch.batch_id} value={batch.batch_id}>
+                        {batch.batch_number} · {batch.available} available · expires{" "}
+                        {formatDateOnly(batch.expiry_date)}
+                      </option>
+                    ))}
+                  </SelectInput>
+                </FormField>
 
-              {batchLoading ? (
-                <InlineNotice tone="neutral" title="Loading batches…">
-                  Fetching batch balances for this location.
-                </InlineNotice>
-              ) : batchError ? (
-                <InlineNotice tone="warning" title="Could not load batches">
-                  {batchError}
-                </InlineNotice>
-              ) : batchCapped ? (
-                <InlineNotice tone="warning" title="Showing the first 500 batch rows">
-                  Narrow the location/product selection; not every batch may be listed.
-                </InlineNotice>
-              ) : null}
+                {batchLoading ? (
+                  <InlineNotice tone="neutral" title="Loading batches…">
+                    Fetching batch balances for this product.
+                  </InlineNotice>
+                ) : batchError ? (
+                  <InlineNotice tone="warning" title="Could not load batches">
+                    {batchError}
+                  </InlineNotice>
+                ) : batchCapped ? (
+                  <InlineNotice
+                    tone="warning"
+                    title="Showing the first 500 batches for this product"
+                  >
+                    Narrow the location/product selection; not every batch may be listed.
+                  </InlineNotice>
+                ) : null}
               </>
             ) : null}
 
@@ -701,6 +783,58 @@ export function StockAdjustmentDrawer({
               />
             </p>
           </fieldset>
+
+          <section className="space-y-2 border-t border-hairline pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-[13px] font-semibold text-ink">Recent adjustment audit</h3>
+              <StatusPill tone="neutral" label="Gate 3 log" />
+            </div>
+            <p className="text-[11px] leading-5 text-muted">
+              Use this log to verify whether an uncertain adjustment already committed before
+              acknowledging a retry.
+            </p>
+
+            {auditLoading ? (
+              <InlineNotice tone="neutral" title="Loading recent adjustments…">
+                Fetching the latest Gate 3 audit rows.
+              </InlineNotice>
+            ) : auditError ? (
+              <InlineNotice tone="warning" title="Could not load the audit log">
+                {auditError}
+              </InlineNotice>
+            ) : auditRows.length === 0 ? (
+              <p className="text-[11px] leading-5 text-muted">
+                No stock adjustments have been recorded yet.
+              </p>
+            ) : (
+              <ul className="divide-y divide-hairline rounded-control border border-hairline">
+                {auditRows.map((row) => (
+                  <li key={row.id} className="space-y-1 px-3 py-2">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p className="tnum text-[11px] font-medium text-ink">
+                        {row.adjustment_number} ·{" "}
+                        {row.quantity_change > 0 ? "+" : ""}
+                        {row.quantity_change}
+                      </p>
+                      <span className="tnum text-[10px] text-muted">
+                        {formatAuditTime(row.created_at)}
+                      </span>
+                    </div>
+                    <p className="truncate text-[12px] text-ink">
+                      {row.item_code ?? ""} {row.item_name ?? ""}
+                      {row.batch_number ? ` · ${row.batch_number}` : ""}
+                    </p>
+                    <p className="text-[11px] text-muted">
+                      {STOCK_REASON_LABELS[row.reason_code]} · {row.location_name ?? "—"}
+                    </p>
+                    {row.notes ? (
+                      <p className="line-clamp-2 text-[11px] leading-5 text-muted">{row.notes}</p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         </form>
       )}
     </SlideOverDrawer>

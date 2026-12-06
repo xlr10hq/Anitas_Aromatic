@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 
-import { InventoryScreen } from "@/components/inventory/inventory-screen";
+import { InventoryScreen, type InventoryTabErrors } from "@/components/inventory/inventory-screen";
 import { formatMasterError } from "@/lib/format-master-error";
 import { getMastersAccess } from "@/lib/masters-access";
 import {
@@ -124,18 +124,32 @@ export default async function InventoryPage({ searchParams }: InventoryPageProps
       : Promise.resolve<ActionResult<PackagingMaterialListItem[]>>({ data: [], error: null }),
   ]);
 
-  const error = [
-    finishedResult.error ? formatMasterError(finishedResult.error, FINISHED_FALLBACK) : null,
-    packagingResult.error ? formatMasterError(packagingResult.error, PACKAGING_FALLBACK) : null,
-    distributorResult.error
+  const errors: InventoryTabErrors = {
+    finished: finishedResult.error
+      ? formatMasterError(finishedResult.error, FINISHED_FALLBACK)
+      : null,
+    packaging: packagingResult.error
+      ? formatMasterError(packagingResult.error, PACKAGING_FALLBACK)
+      : null,
+    consignment: distributorResult.error
       ? formatMasterError(distributorResult.error, DISTRIBUTOR_FALLBACK)
       : null,
-    locationsResult.error ? formatMasterError(locationsResult.error, LOCATIONS_FALLBACK) : null,
-    productsResult.error ? formatMasterError(productsResult.error, PRODUCTS_FALLBACK) : null,
-    materialsResult.error ? formatMasterError(materialsResult.error, MATERIALS_FALLBACK) : null,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  };
+
+  // Lookup failures only matter to the write drawers, so they are surfaced
+  // separately from the active tab's inventory load error.
+  const lookupError =
+    [
+      locationsResult.error
+        ? formatMasterError(locationsResult.error, LOCATIONS_FALLBACK)
+        : null,
+      productsResult.error ? formatMasterError(productsResult.error, PRODUCTS_FALLBACK) : null,
+      materialsResult.error
+        ? formatMasterError(materialsResult.error, MATERIALS_FALLBACK)
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" ") || null;
 
   return (
     <InventoryScreen
@@ -147,7 +161,8 @@ export default async function InventoryPage({ searchParams }: InventoryPageProps
       products={productsResult.data ?? []}
       packagingMaterials={materialsResult.data ?? []}
       canTransfer={canWrite}
-      initialError={error || null}
+      errors={errors}
+      lookupError={lookupError}
     />
   );
 }

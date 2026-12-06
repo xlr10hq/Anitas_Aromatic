@@ -518,10 +518,16 @@ export function LogGrnDrawer({
       return;
     }
 
+    writeUncertainCommit(selectedPoId, true);
     setPending(true);
 
     try {
       const result = await submitGrn(parsed.data);
+
+      // A returned ActionResult is a definitive server outcome (the RPC either
+      // committed or rolled back), so the in-flight marker can be cleared even
+      // if the drawer has unmounted. Transport throws keep it (catch below).
+      writeUncertainCommit(selectedPoId, false);
 
       if (!mountedRef.current) {
         return;
@@ -534,7 +540,6 @@ export function LogGrnDrawer({
         return;
       }
 
-      writeUncertainCommit(selectedPoId, false);
       setUncertainCommit(false);
       setReconcileConfirmed(false);
       setSubmitted(result.data);

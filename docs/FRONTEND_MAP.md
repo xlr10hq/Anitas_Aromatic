@@ -26,11 +26,12 @@
 `src/app/(app)/layout.tsx` guards every `(app)` route via `auth.getUser()` and redirects to `/login`. `src/lib/masters-access.ts` re-reads the caller's `users.role` on each masters page to decide which controls render; RLS remains the source of truth.
 
 **Sprint 6 (Multi-Location Inventory, Transfers & Kit Assembly) contract notes**
-- `/inventory` has three URL-backed tabs (`?tab=finished|packaging|consignment`); the server fetches only the active tab's dataset, so unrelated views never wait on each other. Viewers read all three; transfers, kit assembly and Gate 3 adjustments are admin/editor, and the product/location/material lookups for those drawers are skipped entirely for viewers.
+- `/inventory` has three URL-backed tabs (`?tab=finished|packaging|consignment`); the server fetches only the active tab's dataset, so unrelated views never wait on each other, and each tab's load error is derived from the current request's props (never carried across a tab switch). Viewers read all three; transfers, kit assembly and Gate 3 adjustments are admin/editor, and the product/location/material lookups for those drawers are skipped entirely for viewers.
 - Finished Goods is scoped to the Main Office in the server query (not sliced from a combined list); it shows batch-level total/allocated/available and SKU availability, with amber ≤60-day and red expired pills and SKU health pills.
-- `TransferDistributorDrawer` lazily loads non-expired Main Office batches, moves one batch to an active distributor consignment, caps quantity by availability, and (like every mutating drawer) stores an ambiguous-transport lock in `sessionStorage` keyed by its target so close/reopen or field changes cannot bypass reconciliation.
+- Every mutating drawer (`TransferDistributorDrawer`, `AssembleKitDrawer`, `StockAdjustmentDrawer`, `LogGrnDrawer`) writes its `sessionStorage` in-flight lock **before** dispatching the Server Action and blocks close/backdrop/Escape while `pending`. A definitive action response clears the lock; a thrown transport error keeps it. The lock is keyed by the operation target so close/reopen or field changes cannot bypass reconciliation.
+- `TransferDistributorDrawer` offers active products (excluding pack-on-order kits), loads that product's non-expired in-stock Main Office batches on selection (server-side SKU search plus a client-side product guard), moves one batch to an active distributor consignment and caps quantity by availability.
 - `AssembleKitDrawer` debounces `getKitAssemblyPreview()` (350 ms), shows FEFO-suggested component batches, kit packaging availability and the projected earliest expiry, derives `component_batches` from those suggestions, and blocks submit unless `can_assemble`. Its uncertain lock is keyed by kit; a committed assembly with `detail_error` is success-with-warning and never retried.
-- `StockAdjustmentDrawer` enforces Gate 3 with lazy batch loading for the selected location (including zero-balance batches for RTO restocks), required inspection notes, reason codes (RTO only for finished goods at Main Office), explicit confirmation and a zero-delta explanation for `marketplace_rto_damaged`. Its uncertain lock is keyed by location/item.
+- `StockAdjustmentDrawer` enforces Gate 3 with product-scoped lazy batch loading at the selected location (including zero-balance batches for RTO restocks), required inspection notes, reason codes (RTO only for finished goods at Main Office), explicit confirmation and a zero-delta explanation for `marketplace_rto_damaged`. It also renders the latest `listStockAdjustments()` rows so an operator can confirm an uncertain inspection posted before acknowledging a retry. Its uncertain lock is keyed by location/item.
 - Any active-tab query or lazy batch lookup that reaches 500 rows shows a high-visibility truncation warning; there is no silent cap.
 
 **Sprint 5 (GRNs, Batches & Auto-Deduction) contract notes**
@@ -102,7 +103,7 @@
 - `transfer-distributor-drawer.tsx` — `TransferDistributorDrawer`: batch transfer to a distributor consignment with uncertain-retry guard
 - `assemble-kit-drawer.tsx` — `AssembleKitDrawer`: pre-packed kit preview, FEFO allocations, batch number/mfg/MRP, assembly history detail
 - `stock-adjustment-drawer.tsx` — `StockAdjustmentDrawer`: Gate 3 reason codes, notes, batch/packaging selection and confirmation
-- `uncertain-submit.ts` — sessionStorage-backed reconciliation locks shared by the inventory and GRN mutating drawers
+- `uncertain-submit.ts` - sessionStorage-backed in-flight/reconciliation locks shared by the inventory and GRN mutating drawers
 
 **`src/components/buying/`**
 - `buying-screen.tsx` — `BuyingScreen`: `reorderQueue`, `purchaseOrders`, `grns`, drawer option lists, `canManage`, `canRead`; segmented Reorder Queue / Purchase Orders / GRN History views

@@ -21,6 +21,7 @@ import type {
   DistributorTransferResult,
   FinishedGoodsInventoryItem,
 } from "@/modules/inventory/types";
+import type { ProductListItem } from "@/modules/masters/types";
 import type { StorageLocationRow } from "@/types/database";
 
 const PAGE_LIMIT = 500;
@@ -36,6 +37,7 @@ export interface DistributorTransferSaved {
 export interface TransferDistributorDrawerProps {
   open: boolean;
   locations: StorageLocationRow[];
+  products: ProductListItem[];
   onClose: () => void;
   onSaved: (saved: DistributorTransferSaved) => void;
 }
@@ -43,6 +45,7 @@ export interface TransferDistributorDrawerProps {
 export function TransferDistributorDrawer({
   open,
   locations,
+  products,
   onClose,
   onSaved,
 }: TransferDistributorDrawerProps) {
@@ -87,18 +90,28 @@ export function TransferDistributorDrawer({
     setReconcile(false);
   }, [open, distributors]);
 
+  const selectedProduct = products.find((product) => product.id === productId) ?? null;
+
   useEffect(() => {
-    if (!open) {
+    if (!open || !productId || !selectedProduct) {
+      setBatches([]);
+      setBatchesLoading(false);
+      setBatchesError(null);
+      setBatchesCapped(false);
       return;
     }
 
     let cancelled = false;
+    setBatches([]);
     setBatchesLoading(true);
     setBatchesError(null);
 
+    // The contract has no product_id filter; scoping by SKU search keeps other
+    // products from crowding this product's batches out of the row limit.
     listFinishedGoodsInventory({
       location_type: "main_office",
       only_in_stock: true,
+      search: selectedProduct.sku_code,
       limit: PAGE_LIMIT,
     })
       .then((result: ActionResult<FinishedGoodsInventoryItem[]>) => {
@@ -110,7 +123,7 @@ export function TransferDistributorDrawer({
           setBatches([]);
           setBatchesCapped(false);
           setBatchesError(
-            formatMasterError(result.error, "Could not load Main Office batches."),
+            formatMasterError(result.error, "Could not load batches for this product."),
           );
           return;
         }
@@ -122,7 +135,9 @@ export function TransferDistributorDrawer({
         if (!cancelled) {
           setBatches([]);
           setBatchesCapped(false);
-          setBatchesError(formatMasterError(cause, "Could not load Main Office batches."));
+          setBatchesError(
+            formatMasterError(cause, "Could not load batches for this product."),
+          );
         }
       })
       .finally(() => {
@@ -134,31 +149,27 @@ export function TransferDistributorDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, productId, selectedProduct]);
 
   const availableBatches = useMemo(
     () =>
       batches.filter(
-        (row) => row.available > 0 && row.expiry_status !== "expired",
+        (row) =>
+          row.product_id === productId &&
+          row.available > 0 &&
+          row.expiry_status !== "expired",
       ),
-    [batches],
+    [batches, productId],
   );
 
-  const products = useMemo(() => {
-    const map = new Map<string, { id: string; sku: string; name: string }>();
+  const productOptions = products.filter(
+    (product) =>
+      product.is_active &&
+      !(product.product_type === "combo_kit" && product.kit_packing_mode === "pack_on_order"),
+  );
 
-    for (const row of availableBatches) {
-      if (!map.has(row.product_id)) {
-        map.set(row.product_id, { id: row.product_id, sku: row.sku_code, name: row.name });
-      }
-    }
-
-    return Array.from(map.values());
-  }, [availableBatches]);
-
-  const productBatches = availableBatches.filter((row) => row.product_id === productId);
+  const productBatches = availableBatches;
   const selectedBatch = productBatches.find((row) => row.batch_id === batchId) ?? null;
-  const selectedProduct = products.find((product) => product.id === productId) ?? null;
 
   const lockKey =
     mainOffice && destinationId && productId && batchId
@@ -238,6 +249,7 @@ export function TransferDistributorDrawer({
       return;
     }
 
+    setUncertainSubmission(lockKey, true);
     setPending(true);
 
     try {
@@ -251,6 +263,7 @@ export function TransferDistributorDrawer({
       });
 
       if (result.error || !result.data) {
+        setUncertainSubmission(lockKey, false);
         setError(formatMasterError(result.error, "Could not transfer this batch."));
         return;
       }
@@ -259,7 +272,7 @@ export function TransferDistributorDrawer({
       router.refresh();
       onSaved({
         result: result.data,
-        productLabel: `${selectedProduct.sku} · ${selectedProduct.name}`,
+        productLabel: `${selectedProduct.sku_code} · ${selectedProduct.name}`,
         batchNumber: selectedBatch.batch_number,
         destinationName:
           distributors.find((location) => location.id === destinationId)?.name ??
@@ -317,15 +330,14 @@ export function TransferDistributorDrawer({
         ) : null}
 
         {batchesError ? (
-          <InlineNotice tone="critical" title="Could not load Main Office batches">
+          <InlineNotice tone="critical" title="Could not load batches for this product">
             {batchesError}
           </InlineNotice>
         ) : null}
 
         {batchesCapped ? (
-          <InlineNotice tone="warning" title={`Showing the first ${PAGE_LIMIT} batch rows`}>
-            Narrow the Main Office stock using the inventory search before transferring from a
-            very large catalogue.
+          <InlineNotice tone="warning" title={`Showing the first ${PAGE_LIMIT} batches for this product`}>
+            Narrow the product selection further; not every Main Office batch may be listed.
           </InlineNotice>
         ) : null}
 
@@ -385,9 +397,9 @@ export function TransferDistributorDrawer({
               }}
             >
               <option value="">Select product</option>
-              {products.map((product) => (
+              {productOptions.map((product) => (
                 <option key={product.id} value={product.id}>
-                  {product.sku} · {product.name}
+                  {product.sku_code} · {product.name}
                 </option>
               ))}
             </SelectInput>
@@ -399,16 +411,20 @@ export function TransferDistributorDrawer({
             required
             error={fieldErrors.batch_id}
             hint={
-              selectedBatch
-                ? `Available ${selectedBatch.available} · expires ${formatDateOnly(selectedBatch.expiry_date)}`
-                : "Choose a product first."
+              batchesLoading && productId
+                ? "Loading batches for this product…"
+                : selectedBatch
+                  ? `Available ${selectedBatch.available} · expires ${formatDateOnly(selectedBatch.expiry_date)}`
+                  : productId
+                    ? "No non-expired in-stock batch at the Main Office for this product."
+                    : "Choose a product first."
             }
           >
             <SelectInput
               id={`${formId}-batch`}
               value={batchId}
               onChange={(event) => setBatchId(event.target.value)}
-              disabled={!productId}
+              disabled={!productId || batchesLoading}
             >
               <option value="">Select batch</option>
               {productBatches.map((batch) => (

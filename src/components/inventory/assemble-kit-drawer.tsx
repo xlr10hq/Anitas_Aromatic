@@ -261,12 +261,14 @@ export function AssembleKitDrawer({
       return;
     }
 
+    setUncertainSubmission(lockKey, true);
     setPending(true);
 
     try {
       const result = await assemblePrepackedKits(parsed.data);
 
       if (result.error || !result.data) {
+        setUncertainSubmission(lockKey, false);
         setError(formatMasterError(result.error, "Could not assemble the kit."));
         return;
       }
