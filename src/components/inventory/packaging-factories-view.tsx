@@ -7,6 +7,7 @@ import { MasterBadge } from "@/components/masters/badges";
 import { Button } from "@/components/ui/button";
 import { DataTable, type DataTableColumn, type DataTableTab } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineNotice } from "@/components/ui/inline-notice";
 import { StatusPill } from "@/components/ui/status-pill";
 import { PACKAGING_CATEGORY_LABELS } from "@/lib/masters";
 import { inventoryStockStatus } from "@/lib/inventory";
@@ -137,10 +138,9 @@ export function PackagingFactoriesView({
       </div>
 
       {rows.length >= PAGE_CAP ? (
-        <p className="rounded-control border border-hairline bg-canvas px-3 py-2 text-[11px] text-muted">
-          Showing the first {PAGE_CAP} packaging rows. Use search or a factory tab to narrow the
-          list.
-        </p>
+        <InlineNotice tone="warning" title={`Showing the first ${PAGE_CAP} packaging rows`}>
+          Narrow the factory/material search before acting on a very large packaging catalogue.
+        </InlineNotice>
       ) : null}
 
       <DataTable

@@ -12,6 +12,11 @@ import { StatusPill } from "@/components/ui/status-pill";
 import { formatMasterError } from "@/lib/format-master-error";
 import { formatDateOnly } from "@/lib/masters";
 import {
+  hasUncertainSubmission,
+  setUncertainSubmission,
+  uncertainStorageKey,
+} from "@/components/inventory/uncertain-submit";
+import {
   assemblePrepackedKits,
   getKitAssemblyPreview,
 } from "@/modules/inventory/kit-assembly";
@@ -141,6 +146,15 @@ export function AssembleKitDrawer({
   }, [open, kitProductId, previewKey, quantityValue]);
 
   const selectedKit = kits.find((kit) => kit.id === kitProductId) ?? null;
+  const lockKey = kitProductId
+    ? uncertainStorageKey(["assemble", kitProductId])
+    : null;
+
+  // Restore the gate whenever the same kit is selected again.
+  useEffect(() => {
+    setUncertain(hasUncertainSubmission(lockKey));
+    setReconcile(false);
+  }, [lockKey]);
 
   const allocations = useMemo(() => {
     if (!preview) {
@@ -257,6 +271,7 @@ export function AssembleKitDrawer({
         return;
       }
 
+      setUncertainSubmission(lockKey, false);
       setSubmitted(result.data);
       setUncertain(false);
       setReconcile(false);
@@ -270,6 +285,7 @@ export function AssembleKitDrawer({
       });
     } catch (cause) {
       const detail = formatMasterError(cause, "");
+      setUncertainSubmission(lockKey, true);
       setUncertain(true);
       setReconcile(false);
       setError(
@@ -362,8 +378,6 @@ export function AssembleKitDrawer({
                   onChange={(event) => {
                     setKitProductId(event.target.value);
                     setPreview(null);
-                    setUncertain(false);
-                    setReconcile(false);
                   }}
                 >
                   <option value="">Select kit</option>
@@ -391,8 +405,6 @@ export function AssembleKitDrawer({
                   value={quantity}
                   onChange={(event) => {
                     setQuantity(event.target.value);
-                    setUncertain(false);
-                    setReconcile(false);
                   }}
                 />
               </FormField>
@@ -642,7 +654,13 @@ export function AssembleKitDrawer({
                   id={`${formId}-reconcile`}
                   label="I verified this assembly is not already in the ledger"
                   checked={reconcile}
-                  onCheckedChange={setReconcile}
+                  onCheckedChange={(checked) => {
+                    setReconcile(checked);
+
+                    if (checked) {
+                      setUncertainSubmission(lockKey, false);
+                    }
+                  }}
                 />
                 {fieldErrors.reconcile ? (
                   <p className="text-[11px] leading-5 text-status-critical">

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { AddIcon, ClipboardListIcon, UsersGroupRoundedIcon } from "@solar-icons/react/linear";
 
 import { DistributorInventoryView } from "@/components/inventory/distributor-inventory-view";
@@ -37,14 +38,15 @@ import type {
 } from "@/modules/masters/types";
 import type { StorageLocationRow } from "@/types/database";
 
-type InventoryView = "finished" | "packaging" | "distributor";
+type InventoryView = "finished" | "packaging" | "consignment";
+
+const PAGE_CAP = 500;
 
 export interface InventoryScreenProps {
+  initialTab: InventoryView;
   finishedGoods: FinishedGoodsInventoryItem[];
   packaging: PackagingInventoryItem[];
   distributorRows: DistributorInventoryItem[];
-  /** All finished-goods batches (Main Office + consignment) for adjustments. */
-  batchRows: FinishedGoodsInventoryItem[];
   locations: StorageLocationRow[];
   products: ProductListItem[];
   packagingMaterials: PackagingMaterialListItem[];
@@ -53,17 +55,19 @@ export interface InventoryScreenProps {
 }
 
 export function InventoryScreen({
+  initialTab,
   finishedGoods,
   packaging,
   distributorRows,
-  batchRows,
   locations,
   products,
   packagingMaterials,
   canTransfer,
   initialError,
 }: InventoryScreenProps) {
-  const [view, setView] = useState<InventoryView>("finished");
+  const router = useRouter();
+  const pathname = usePathname();
+  const [view, setView] = useState<InventoryView>(initialTab);
   const [error] = useState(initialError);
   const [notice, setNotice] = useState<string | null>(null);
   const [transfer, setTransfer] = useState(false);
@@ -71,12 +75,16 @@ export function InventoryScreen({
   const [assemble, setAssemble] = useState(false);
   const [adjust, setAdjust] = useState(false);
 
-  const mainOfficeBatches = batchRows.filter(
-    (row) =>
-      row.location_type === "main_office" &&
-      row.available > 0 &&
-      row.expiry_status !== "expired",
-  );
+  useEffect(() => setView(initialTab), [initialTab]);
+
+  function changeTab(next: InventoryView): void {
+    setView(next);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", next);
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }
+
   const kits = products.filter(
     (product) =>
       product.product_type === "combo_kit" &&
@@ -84,10 +92,33 @@ export function InventoryScreen({
       product.is_active,
   );
 
+  const tabLoading = view !== initialTab;
+  const finishedCapped = finishedGoods.length >= PAGE_CAP;
+  const packagingCapped = packaging.length >= PAGE_CAP;
+  const distributorCapped = distributorRows.length >= PAGE_CAP;
+
   const tabs: ReadonlyArray<{ id: InventoryView; label: string }> = [
-    { id: "finished", label: `Finished Goods (${finishedGoods.length})` },
-    { id: "packaging", label: `Packaging at Factories (${packaging.length})` },
-    { id: "distributor", label: `Distributor Consignment (${distributorRows.length})` },
+    {
+      id: "finished",
+      label:
+        view === "finished"
+          ? `Finished Goods (${finishedGoods.length}${finishedCapped ? "+" : ""})`
+          : "Finished Goods",
+    },
+    {
+      id: "packaging",
+      label:
+        view === "packaging"
+          ? `Packaging at Factories (${packaging.length}${packagingCapped ? "+" : ""})`
+          : "Packaging at Factories",
+    },
+    {
+      id: "consignment",
+      label:
+        view === "consignment"
+          ? `Distributor Consignment (${distributorRows.length}${distributorCapped ? "+" : ""})`
+          : "Distributor Consignment",
+    },
   ];
 
   function handlePackagingSaved(saved: PackagingTransferSaved) {
@@ -185,7 +216,7 @@ export function InventoryScreen({
               key={tab.id}
               type="button"
               aria-pressed={isActive}
-              onClick={() => setView(tab.id)}
+              onClick={() => changeTab(tab.id)}
               className={cx(
                 "whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors",
                 isActive
@@ -199,9 +230,16 @@ export function InventoryScreen({
         })}
       </div>
 
-      {view === "finished" ? <FinishedGoodsView rows={finishedGoods} /> : null}
+      {tabLoading ? (
+        <div className="rounded-card border border-hairline bg-surface px-5 py-8 text-center" aria-busy="true">
+          <div className="mx-auto h-3 w-40 animate-pulse rounded bg-canvas motion-reduce:animate-none" />
+          <p className="mt-2 text-[12px] text-muted">Loading inventory view…</p>
+        </div>
+      ) : null}
 
-      {view === "packaging" ? (
+      {!tabLoading && view === "finished" ? <FinishedGoodsView rows={finishedGoods} /> : null}
+
+      {!tabLoading && view === "packaging" ? (
         <PackagingFactoriesView
           rows={packaging}
           canTransfer={canTransfer}
@@ -212,7 +250,7 @@ export function InventoryScreen({
         />
       ) : null}
 
-      {view === "distributor" ? (
+      {!tabLoading && view === "consignment" ? (
         <DistributorInventoryView rows={distributorRows} />
       ) : null}
 
@@ -229,7 +267,6 @@ export function InventoryScreen({
       {distributorTransfer ? (
         <TransferDistributorDrawer
           open
-          batches={mainOfficeBatches}
           locations={locations}
           onClose={() => setDistributorTransfer(false)}
           onSaved={handleDistributorSaved}
@@ -251,7 +288,6 @@ export function InventoryScreen({
           locations={locations}
           products={products}
           packagingMaterials={packagingMaterials}
-          batches={batchRows}
           onClose={() => setAdjust(false)}
           onSaved={handleAdjusted}
         />

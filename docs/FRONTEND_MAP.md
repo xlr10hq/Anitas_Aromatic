@@ -10,7 +10,7 @@
 | `/` | `src/app/page.tsx` | Redirects to `/dashboard` |
 | `/login` | `src/app/login/page.tsx` | **Live** — Supabase password sign-in, `safe-next-path` redirect |
 | `/dashboard` | `src/app/(app)/dashboard/page.tsx` | Static shell (module cards + status key); no live data |
-| `/inventory` | `src/app/(app)/inventory/page.tsx` | **Live** — three views (Finished Goods, Packaging at Factories, Distributor Consignment) from `listFinishedGoodsInventory` / `listPackagingInventory` / `listDistributorInventory`; batch/expiry/stock pills; admin/editor drawers for distributor transfer, pre-packed kit assembly and Gate 3 stock adjustments |
+| `/inventory` | `src/app/(app)/inventory/page.tsx` | **Live** — URL-backed tabs (`?tab=finished|packaging|consignment`) for Finished Goods, Packaging at Factories and Distributor Consignment; active-tab-only server queries; batch/expiry/stock pills; admin/editor drawers for distributor transfer, pre-packed kit assembly and Gate 3 stock adjustments |
 | `/buying` | `src/app/(app)/buying/page.tsx` | **Live (admin/editor)** — reorder queue, purchase orders with server-backed PO search/status, GRN history with server search/type/offset paging, `LogGrnDrawer` (Gate 2) from POs/Quick Receive, GRN audit drawer, client-side PO PDF |
 | `/orders` | `src/app/(app)/orders/page.tsx` | Placeholder — pricing/dispatch not connected |
 | `/distributors` | `src/app/(app)/distributors/page.tsx` | Placeholder — claims/reorder not connected |
@@ -26,12 +26,12 @@
 `src/app/(app)/layout.tsx` guards every `(app)` route via `auth.getUser()` and redirects to `/login`. `src/lib/masters-access.ts` re-reads the caller's `users.role` on each masters page to decide which controls render; RLS remains the source of truth.
 
 **Sprint 6 (Multi-Location Inventory, Transfers & Kit Assembly) contract notes**
-- `/inventory` has three URL-independent client views (Finished Goods, Packaging at Factories, Distributor Consignment) fed by server actions; viewers read all three, while transfers, kit assembly and Gate 3 adjustments are admin/editor.
-- Finished goods show batch-level total/allocated/available and SKU availability; `expiring_soon` (≤60 days) and expired batches use amber/red pills, and SKU health drives Low Stock/Shortage pills.
-- `TransferDistributorDrawer` moves a Main Office batch to an active distributor consignment; quantity is capped by batch availability and ambiguous transport failures require a ledger reconciliation before retry.
-- `AssembleKitDrawer` debounces `getKitAssemblyPreview()` (350 ms), shows FEFO-suggested component batches, kit packaging availability and the projected earliest expiry, derives `component_batches` from those suggestions, and blocks submit unless `can_assemble`. The kit is committed once the RPC returns, so `detail_error` is success-with-warning and never retried.
-- `StockAdjustmentDrawer` enforces Gate 3: required inspection notes, reason code (RTO reasons only for finished goods at Main Office), batches for products, explicit confirmation, and a zero-delta explanation for `marketplace_rto_damaged`.
-- Inventory reads are capped at 500 rows per view with a visible notice; the drawers’ option lists use the same server data. Transfer offers non-expired in-stock Main Office batches; Gate 3 lists every batch at the location (including zero balances for RTO restocks).
+- `/inventory` has three URL-backed tabs (`?tab=finished|packaging|consignment`); the server fetches only the active tab's dataset, so unrelated views never wait on each other. Viewers read all three; transfers, kit assembly and Gate 3 adjustments are admin/editor, and the product/location/material lookups for those drawers are skipped entirely for viewers.
+- Finished Goods is scoped to the Main Office in the server query (not sliced from a combined list); it shows batch-level total/allocated/available and SKU availability, with amber ≤60-day and red expired pills and SKU health pills.
+- `TransferDistributorDrawer` lazily loads non-expired Main Office batches, moves one batch to an active distributor consignment, caps quantity by availability, and (like every mutating drawer) stores an ambiguous-transport lock in `sessionStorage` keyed by its target so close/reopen or field changes cannot bypass reconciliation.
+- `AssembleKitDrawer` debounces `getKitAssemblyPreview()` (350 ms), shows FEFO-suggested component batches, kit packaging availability and the projected earliest expiry, derives `component_batches` from those suggestions, and blocks submit unless `can_assemble`. Its uncertain lock is keyed by kit; a committed assembly with `detail_error` is success-with-warning and never retried.
+- `StockAdjustmentDrawer` enforces Gate 3 with lazy batch loading for the selected location (including zero-balance batches for RTO restocks), required inspection notes, reason codes (RTO only for finished goods at Main Office), explicit confirmation and a zero-delta explanation for `marketplace_rto_damaged`. Its uncertain lock is keyed by location/item.
+- Any active-tab query or lazy batch lookup that reaches 500 rows shows a high-visibility truncation warning; there is no silent cap.
 
 **Sprint 5 (GRNs, Batches & Auto-Deduction) contract notes**
 - GRN writes are admin/editor (`submit_grn` RPC only); viewers get `MastersAccessRestricted` on `/buying`. Only `sent` and `partially_received` POs are receivable — approved POs must be marked sent first, matching `listReceivablePurchaseOrders()`.
@@ -102,6 +102,7 @@
 - `transfer-distributor-drawer.tsx` — `TransferDistributorDrawer`: batch transfer to a distributor consignment with uncertain-retry guard
 - `assemble-kit-drawer.tsx` — `AssembleKitDrawer`: pre-packed kit preview, FEFO allocations, batch number/mfg/MRP, assembly history detail
 - `stock-adjustment-drawer.tsx` — `StockAdjustmentDrawer`: Gate 3 reason codes, notes, batch/packaging selection and confirmation
+- `uncertain-submit.ts` — sessionStorage-backed reconciliation locks shared by the inventory and GRN mutating drawers
 
 **`src/components/buying/`**
 - `buying-screen.tsx` — `BuyingScreen`: `reorderQueue`, `purchaseOrders`, `grns`, drawer option lists, `canManage`, `canRead`; segmented Reorder Queue / Purchase Orders / GRN History views

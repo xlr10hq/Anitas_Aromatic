@@ -6,6 +6,7 @@ import { MagnifierSlashIcon } from "@solar-icons/react/linear";
 import { MasterBadge } from "@/components/masters/badges";
 import { DataTable, type DataTableColumn, type DataTableTab } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineNotice } from "@/components/ui/inline-notice";
 import { StatusPill } from "@/components/ui/status-pill";
 import { formatDateOnly } from "@/lib/masters";
 import { EXPIRY_STATUS_LABELS, EXPIRY_STATUS_TONES } from "@/lib/inventory";
@@ -127,10 +128,9 @@ export function DistributorInventoryView({ rows }: DistributorInventoryViewProps
   return (
     <div className="space-y-3">
       {rows.length >= PAGE_CAP ? (
-        <p className="rounded-control border border-hairline bg-canvas px-3 py-2 text-[11px] text-muted">
-          Showing the first {PAGE_CAP} batch rows. Use search or a distributor tab to narrow the
-          list.
-        </p>
+        <InlineNotice tone="warning" title={`Showing the first ${PAGE_CAP} consignment rows`}>
+          Narrow the distributor tab or search before acting on a very large consignment list.
+        </InlineNotice>
       ) : null}
 
       <DataTable

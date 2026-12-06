@@ -17,6 +17,11 @@ import { SlideOverDrawer } from "@/components/ui/slide-over-drawer";
 import { StatusPill } from "@/components/ui/status-pill";
 import { cx } from "@/lib/cx";
 import { formatMasterError } from "@/lib/format-master-error";
+import {
+  hasUncertainSubmission,
+  setUncertainSubmission,
+  uncertainStorageKey,
+} from "@/components/inventory/uncertain-submit";
 import { formatInr } from "@/lib/masters";
 import {
   PO_STATUS_LABELS,
@@ -87,36 +92,16 @@ function todayIso(): string {
  * An ambiguous transport failure may have committed the GRN, so the
  * reconciliation gate survives closing/reopening the drawer in this tab.
  */
-const UNCERTAIN_GRN_PREFIX = "grn_uncertain_";
+function grnUncertainKey(poId: string): string {
+  return uncertainStorageKey(["grn", poId]);
+}
 
 function readUncertainCommit(poId: string): boolean {
-  if (!poId || typeof window === "undefined") {
-    return false;
-  }
-
-  try {
-    return window.sessionStorage.getItem(`${UNCERTAIN_GRN_PREFIX}${poId}`) === "1";
-  } catch {
-    return false;
-  }
+  return hasUncertainSubmission(grnUncertainKey(poId));
 }
 
 function writeUncertainCommit(poId: string, uncertain: boolean): void {
-  if (!poId || typeof window === "undefined") {
-    return;
-  }
-
-  try {
-    const key = `${UNCERTAIN_GRN_PREFIX}${poId}`;
-
-    if (uncertain) {
-      window.sessionStorage.setItem(key, "1");
-    } else {
-      window.sessionStorage.removeItem(key);
-    }
-  } catch {
-    // Storage can be unavailable (private mode); the in-memory gate still applies.
-  }
+  setUncertainSubmission(grnUncertainKey(poId), uncertain);
 }
 
 function numeric(value: string): number {

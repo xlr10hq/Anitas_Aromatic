@@ -18,10 +18,16 @@ import { StatusPill } from "@/components/ui/status-pill";
 import { formatMasterError } from "@/lib/format-master-error";
 import { formatDateOnly } from "@/lib/masters";
 import {
+  hasUncertainSubmission,
+  setUncertainSubmission,
+  uncertainStorageKey,
+} from "@/components/inventory/uncertain-submit";
+import {
   STOCK_REASON_OPTIONS,
   stockAdjustmentDirectionLabel,
 } from "@/lib/inventory";
 import { adjustStockManually } from "@/modules/inventory/adjustments";
+import { listFinishedGoodsInventory } from "@/modules/inventory/balances";
 import { adjustStockManuallySchema } from "@/modules/inventory/schemas";
 import type {
   AdjustStockManuallyResult,
@@ -48,8 +54,6 @@ export interface StockAdjustmentDrawerProps {
   locations: StorageLocationRow[];
   products: ProductListItem[];
   packagingMaterials: PackagingMaterialListItem[];
-  /** Batch rows across Main Office and distributor consignments. */
-  batches: FinishedGoodsInventoryItem[];
   onClose: () => void;
   onSaved: (saved: StockAdjustmentSaved) => void;
 }
@@ -64,7 +68,6 @@ export function StockAdjustmentDrawer({
   locations,
   products,
   packagingMaterials,
-  batches,
   onClose,
   onSaved,
 }: StockAdjustmentDrawerProps) {
@@ -88,6 +91,10 @@ export function StockAdjustmentDrawer({
   const [submitted, setSubmitted] = useState<AdjustStockManuallyResult | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const [reconcile, setReconcile] = useState(false);
+  const [locationBatches, setLocationBatches] = useState<FinishedGoodsInventoryItem[]>([]);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [batchCapped, setBatchCapped] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -110,11 +117,65 @@ export function StockAdjustmentDrawer({
     setFieldErrors({});
   }, [open, mainOffice?.id]);
 
+  useEffect(() => {
+    if (!open || !locationId) {
+      setLocationBatches([]);
+      setBatchError(null);
+      setBatchCapped(false);
+      setBatchLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setBatchLoading(true);
+    setBatchError(null);
+    setLocationBatches([]);
+
+    listFinishedGoodsInventory({
+      location_id: locationId,
+      only_in_stock: false,
+      limit: 500,
+    })
+      .then((result) => {
+        if (cancelled) {
+          return;
+        }
+
+        if (result.error || !result.data) {
+          setLocationBatches([]);
+          setBatchCapped(false);
+          setBatchError(
+            formatMasterError(result.error, "Could not load batches for this location."),
+          );
+          return;
+        }
+
+        setLocationBatches(result.data);
+        setBatchCapped(result.data.length >= 500);
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setLocationBatches([]);
+          setBatchCapped(false);
+          setBatchError(
+            formatMasterError(cause, "Could not load batches for this location."),
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setBatchLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, locationId]);
+
   const items = itemType === "product" ? products : packagingMaterials;
   const selectedItem = items.find((item) => item.id === itemId) ?? null;
-  const itemBatches = batches.filter(
-    (row) => row.location_id === locationId && row.product_id === itemId,
-  );
+  const itemBatches = locationBatches.filter((row) => row.product_id === itemId);
   const isRto = RTO_REASONS.includes(reasonCode);
   const allowedReasons = STOCK_REASON_OPTIONS.filter((option) => {
     if (!RTO_REASONS.includes(option.value)) {
@@ -126,6 +187,15 @@ export function StockAdjustmentDrawer({
 
   const direction = stockAdjustmentDirectionLabel(reasonCode);
   const selectedBatchRow = itemBatches.find((batch) => batch.batch_id === batchId) ?? null;
+  const lockKey =
+    locationId && itemId
+      ? uncertainStorageKey(["adjust", locationId, itemType, itemId])
+      : null;
+
+  useEffect(() => {
+    setUncertain(hasUncertainSubmission(lockKey));
+    setReconcile(false);
+  }, [lockKey]);
 
   const itemLabel = useMemo(() => {
     if (!selectedItem) {
@@ -141,8 +211,6 @@ export function StockAdjustmentDrawer({
     setItemType(nextType);
     setItemId("");
     setBatchId("");
-    setUncertain(false);
-    setReconcile(false);
 
     if (nextType !== "product" && isRto) {
       setReasonCode("damaged_scrap");
@@ -152,8 +220,6 @@ export function StockAdjustmentDrawer({
   function switchLocation(nextLocationId: string): void {
     setLocationId(nextLocationId);
     setBatchId("");
-    setUncertain(false);
-    setReconcile(false);
 
     if (nextLocationId !== mainOffice?.id && isRto) {
       setReasonCode("damaged_scrap");
@@ -273,6 +339,7 @@ export function StockAdjustmentDrawer({
         return;
       }
 
+      setUncertainSubmission(lockKey, false);
       setSubmitted(result.data);
       setUncertain(false);
       setReconcile(false);
@@ -285,6 +352,7 @@ export function StockAdjustmentDrawer({
       });
     } catch (cause) {
       const detail = formatMasterError(cause, "");
+      setUncertainSubmission(lockKey, true);
       setUncertain(true);
       setReconcile(false);
       setError(
@@ -328,7 +396,12 @@ export function StockAdjustmentDrawer({
               type="submit"
               form={formId}
               leadingIcon={ClipboardCheckIcon}
-              disabled={pending || !acknowledged || (uncertain && !reconcile)}
+              disabled={
+                pending ||
+                batchLoading ||
+                !acknowledged ||
+                (uncertain && !reconcile)
+              }
             >
               {pending ? "Recording…" : "Commit adjustment"}
             </Button>
@@ -428,8 +501,6 @@ export function StockAdjustmentDrawer({
                 onChange={(event) => {
                   setItemId(event.target.value);
                   setBatchId("");
-                  setUncertain(false);
-                  setReconcile(false);
                 }}
               >
                 <option value="">{itemType === "product" ? "Select product" : "Select packaging"}</option>
@@ -448,7 +519,8 @@ export function StockAdjustmentDrawer({
             </FormField>
 
             {itemType === "product" ? (
-              <FormField
+              <>
+                <FormField
                 label="Batch"
                 htmlFor={`${formId}-batch`}
                 required
@@ -464,10 +536,8 @@ export function StockAdjustmentDrawer({
                   value={batchId}
                   onChange={(event) => {
                     setBatchId(event.target.value);
-                    setUncertain(false);
-                    setReconcile(false);
                   }}
-                  disabled={!itemId}
+                  disabled={!itemId || batchLoading}
                 >
                   <option value="">Select batch</option>
                   {itemBatches.map((batch) => (
@@ -478,6 +548,21 @@ export function StockAdjustmentDrawer({
                   ))}
                 </SelectInput>
               </FormField>
+
+              {batchLoading ? (
+                <InlineNotice tone="neutral" title="Loading batches…">
+                  Fetching batch balances for this location.
+                </InlineNotice>
+              ) : batchError ? (
+                <InlineNotice tone="warning" title="Could not load batches">
+                  {batchError}
+                </InlineNotice>
+              ) : batchCapped ? (
+                <InlineNotice tone="warning" title="Showing the first 500 batch rows">
+                  Narrow the location/product selection; not every batch may be listed.
+                </InlineNotice>
+              ) : null}
+              </>
             ) : null}
 
             <FormField
@@ -492,8 +577,6 @@ export function StockAdjustmentDrawer({
                 value={reasonCode}
                 onChange={(event) => {
                   setReasonCode(event.target.value as StockAdjustmentReason);
-                  setUncertain(false);
-                  setReconcile(false);
                 }}
               >
                 {allowedReasons.map((option) => (
@@ -594,7 +677,13 @@ export function StockAdjustmentDrawer({
                   id={`${formId}-reconcile`}
                   label="I verified this adjustment is not already in the audit ledger"
                   checked={reconcile}
-                  onCheckedChange={setReconcile}
+                  onCheckedChange={(checked) => {
+                    setReconcile(checked);
+
+                    if (checked) {
+                      setUncertainSubmission(lockKey, false);
+                    }
+                  }}
                 />
                 {fieldErrors.reconcile ? (
                   <p className="text-[11px] leading-5 text-status-critical">

@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
@@ -9,12 +9,21 @@ import { InlineNotice } from "@/components/ui/inline-notice";
 import { SlideOverDrawer } from "@/components/ui/slide-over-drawer";
 import { formatMasterError } from "@/lib/format-master-error";
 import { formatDateOnly } from "@/lib/masters";
+import {
+  hasUncertainSubmission,
+  setUncertainSubmission,
+  uncertainStorageKey,
+} from "@/components/inventory/uncertain-submit";
+import { listFinishedGoodsInventory } from "@/modules/inventory/balances";
 import { transferDistributorStock } from "@/modules/inventory/transfers";
 import type {
+  ActionResult,
   DistributorTransferResult,
   FinishedGoodsInventoryItem,
 } from "@/modules/inventory/types";
 import type { StorageLocationRow } from "@/types/database";
+
+const PAGE_LIMIT = 500;
 
 export interface DistributorTransferSaved {
   result: DistributorTransferResult;
@@ -26,8 +35,6 @@ export interface DistributorTransferSaved {
 
 export interface TransferDistributorDrawerProps {
   open: boolean;
-  /** Main Office batch rows (available > 0) used for product/batch selection. */
-  batches: FinishedGoodsInventoryItem[];
   locations: StorageLocationRow[];
   onClose: () => void;
   onSaved: (saved: DistributorTransferSaved) => void;
@@ -35,14 +42,12 @@ export interface TransferDistributorDrawerProps {
 
 export function TransferDistributorDrawer({
   open,
-  batches,
   locations,
   onClose,
   onSaved,
 }: TransferDistributorDrawerProps) {
   const formId = useId();
   const router = useRouter();
-  const formatId = formId;
 
   const mainOffice = locations.find((location) => location.location_type === "main_office");
   const distributors = useMemo(
@@ -50,27 +55,12 @@ export function TransferDistributorDrawer({
     [locations],
   );
 
-  const availableBatches = useMemo(
-    () => batches.filter((row) => row.available > 0),
-    [batches],
-  );
-  const products = useMemo(() => {
-    const map = new Map<string, { id: string; sku: string; name: string }>();
+  const [batches, setBatches] = useState<FinishedGoodsInventoryItem[]>([]);
+  const [batchesLoading, setBatchesLoading] = useState(false);
+  const [batchesError, setBatchesError] = useState<string | null>(null);
+  const [batchesCapped, setBatchesCapped] = useState(false);
 
-    for (const row of availableBatches) {
-      if (!map.has(row.product_id)) {
-        map.set(row.product_id, {
-          id: row.product_id,
-          sku: row.sku_code,
-          name: row.name,
-        });
-      }
-    }
-
-    return Array.from(map.values());
-  }, [availableBatches]);
-
-  const [destinationId, setDestinationId] = useState(distributors[0]?.id ?? "");
+  const [destinationId, setDestinationId] = useState("");
   const [productId, setProductId] = useState("");
   const [batchId, setBatchId] = useState("");
   const [quantity, setQuantity] = useState("");
@@ -81,16 +71,111 @@ export function TransferDistributorDrawer({
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    setDestinationId(distributors[0]?.id ?? "");
+    setProductId("");
+    setBatchId("");
+    setQuantity("");
+    setNotes("");
+    setError(null);
+    setFieldErrors({});
+    setUncertain(false);
+    setReconcile(false);
+  }, [open, distributors]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    let cancelled = false;
+    setBatchesLoading(true);
+    setBatchesError(null);
+
+    listFinishedGoodsInventory({
+      location_type: "main_office",
+      only_in_stock: true,
+      limit: PAGE_LIMIT,
+    })
+      .then((result: ActionResult<FinishedGoodsInventoryItem[]>) => {
+        if (cancelled) {
+          return;
+        }
+
+        if (result.error || !result.data) {
+          setBatches([]);
+          setBatchesCapped(false);
+          setBatchesError(
+            formatMasterError(result.error, "Could not load Main Office batches."),
+          );
+          return;
+        }
+
+        setBatches(result.data);
+        setBatchesCapped(result.data.length >= PAGE_LIMIT);
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setBatches([]);
+          setBatchesCapped(false);
+          setBatchesError(formatMasterError(cause, "Could not load Main Office batches."));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setBatchesLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const availableBatches = useMemo(
+    () =>
+      batches.filter(
+        (row) => row.available > 0 && row.expiry_status !== "expired",
+      ),
+    [batches],
+  );
+
+  const products = useMemo(() => {
+    const map = new Map<string, { id: string; sku: string; name: string }>();
+
+    for (const row of availableBatches) {
+      if (!map.has(row.product_id)) {
+        map.set(row.product_id, { id: row.product_id, sku: row.sku_code, name: row.name });
+      }
+    }
+
+    return Array.from(map.values());
+  }, [availableBatches]);
+
   const productBatches = availableBatches.filter((row) => row.product_id === productId);
   const selectedBatch = productBatches.find((row) => row.batch_id === batchId) ?? null;
   const selectedProduct = products.find((product) => product.id === productId) ?? null;
 
-  function resetSelection(nextProductId: string): void {
-    setProductId(nextProductId);
-    setBatchId("");
-    setUncertain(false);
+  const lockKey =
+    mainOffice && destinationId && productId && batchId
+      ? uncertainStorageKey([
+          "transfer",
+          mainOffice.id,
+          destinationId,
+          productId,
+          batchId,
+        ])
+      : null;
+
+  // Restore the gate whenever this exact transfer target is selected.
+  useEffect(() => {
+    setUncertain(hasUncertainSubmission(lockKey));
     setReconcile(false);
-  }
+  }, [lockKey]);
 
   function validate(): boolean {
     const errors: Record<string, string> = {};
@@ -170,6 +255,7 @@ export function TransferDistributorDrawer({
         return;
       }
 
+      setUncertainSubmission(lockKey, false);
       router.refresh();
       onSaved({
         result: result.data,
@@ -182,6 +268,7 @@ export function TransferDistributorDrawer({
       });
     } catch (cause) {
       const detail = formatMasterError(cause, "");
+      setUncertainSubmission(lockKey, true);
       setUncertain(true);
       setReconcile(false);
       setError(
@@ -214,26 +301,42 @@ export function TransferDistributorDrawer({
           </Button>
           <Button
             type="submit"
-            form={formatId}
-            disabled={pending || (uncertain && !reconcile)}
+            form={formId}
+            disabled={pending || batchesLoading || (uncertain && !reconcile)}
           >
             {pending ? "Transferring…" : "Transfer batch"}
           </Button>
         </>
       }
     >
-      <form id={formatId} onSubmit={handleSubmit} className="space-y-5" noValidate>
+      <form id={formId} onSubmit={handleSubmit} className="space-y-5" noValidate>
         {error ? (
           <InlineNotice tone="critical" title="Could not transfer stock">
             {error}
           </InlineNotice>
         ) : null}
 
-        <fieldset disabled={pending} className="m-0 min-w-0 space-y-4 border-0 p-0">
+        {batchesError ? (
+          <InlineNotice tone="critical" title="Could not load Main Office batches">
+            {batchesError}
+          </InlineNotice>
+        ) : null}
+
+        {batchesCapped ? (
+          <InlineNotice tone="warning" title={`Showing the first ${PAGE_LIMIT} batch rows`}>
+            Narrow the Main Office stock using the inventory search before transferring from a
+            very large catalogue.
+          </InlineNotice>
+        ) : null}
+
+        <fieldset
+          disabled={pending || batchesLoading}
+          className="m-0 min-w-0 space-y-4 border-0 p-0"
+        >
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="From" htmlFor={`${formatId}-from`} error={fieldErrors.from}>
+            <FormField label="From" htmlFor={`${formId}-from`} error={fieldErrors.from}>
               <TextInput
-                id={`${formatId}-from`}
+                id={`${formId}-from`}
                 value={mainOffice?.name ?? "Main Office"}
                 readOnly
                 disabled
@@ -242,18 +345,14 @@ export function TransferDistributorDrawer({
 
             <FormField
               label="To distributor"
-              htmlFor={`${formatId}-to`}
+              htmlFor={`${formId}-to`}
               required
               error={fieldErrors.to_location_id}
             >
               <SelectInput
-                id={`${formatId}-to`}
+                id={`${formId}-to`}
                 value={destinationId}
-                onChange={(event) => {
-                  setDestinationId(event.target.value);
-                  setUncertain(false);
-                  setReconcile(false);
-                }}
+                onChange={(event) => setDestinationId(event.target.value)}
               >
                 <option value="">Select distributor consignment</option>
                 {distributors.map((location) => (
@@ -273,14 +372,17 @@ export function TransferDistributorDrawer({
 
           <FormField
             label="Product"
-            htmlFor={`${formatId}-product`}
+            htmlFor={`${formId}-product`}
             required
             error={fieldErrors.product_id}
           >
             <SelectInput
-              id={`${formatId}-product`}
+              id={`${formId}-product`}
               value={productId}
-              onChange={(event) => resetSelection(event.target.value)}
+              onChange={(event) => {
+                setProductId(event.target.value);
+                setBatchId("");
+              }}
             >
               <option value="">Select product</option>
               {products.map((product) => (
@@ -293,7 +395,7 @@ export function TransferDistributorDrawer({
 
           <FormField
             label="Main Office batch"
-            htmlFor={`${formatId}-batch`}
+            htmlFor={`${formId}-batch`}
             required
             error={fieldErrors.batch_id}
             hint={
@@ -303,13 +405,9 @@ export function TransferDistributorDrawer({
             }
           >
             <SelectInput
-              id={`${formatId}-batch`}
+              id={`${formId}-batch`}
               value={batchId}
-              onChange={(event) => {
-                setBatchId(event.target.value);
-                setUncertain(false);
-                setReconcile(false);
-              }}
+              onChange={(event) => setBatchId(event.target.value)}
               disabled={!productId}
             >
               <option value="">Select batch</option>
@@ -324,12 +422,12 @@ export function TransferDistributorDrawer({
 
           <FormField
             label="Transfer quantity"
-            htmlFor={`${formatId}-quantity`}
+            htmlFor={`${formId}-quantity`}
             required
             error={fieldErrors.quantity}
           >
             <TextInput
-              id={`${formatId}-quantity`}
+              id={`${formId}-quantity`}
               type="number"
               min={1}
               step={1}
@@ -341,9 +439,9 @@ export function TransferDistributorDrawer({
             />
           </FormField>
 
-          <FormField label="Notes" htmlFor={`${formatId}-notes`} error={fieldErrors.notes}>
+          <FormField label="Notes" htmlFor={`${formId}-notes`} error={fieldErrors.notes}>
             <TextArea
-              id={`${formatId}-notes`}
+              id={`${formId}-notes`}
               value={notes}
               onChange={(event) => setNotes(event.target.value)}
               placeholder="Optional transfer context for the ledger."
@@ -359,10 +457,16 @@ export function TransferDistributorDrawer({
                 Verify the ledger before retrying.
               </InlineNotice>
               <ToggleField
-                id={`${formatId}-reconcile`}
+                id={`${formId}-reconcile`}
                 label="I verified this transfer is not already in the stock ledger"
                 checked={reconcile}
-                onCheckedChange={setReconcile}
+                onCheckedChange={(checked) => {
+                  setReconcile(checked);
+
+                  if (checked) {
+                    setUncertainSubmission(lockKey, false);
+                  }
+                }}
               />
               {fieldErrors.reconcile ? (
                 <p className="text-[11px] leading-5 text-status-critical">

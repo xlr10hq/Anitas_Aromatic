@@ -35,60 +35,94 @@ const PRODUCTS_FALLBACK = "Could not load products for the inventory drawers.";
 const MATERIALS_FALLBACK = "Could not load packaging materials for the inventory drawers.";
 const PAGE_LIMIT = 500;
 
-export default async function InventoryPage() {
+type InventoryTab = "finished" | "packaging" | "consignment";
+
+interface InventoryPageProps {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
+
+function firstValue(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+}
+
+export default async function InventoryPage({ searchParams }: InventoryPageProps) {
+  const params = await searchParams;
+  const rawTab = firstValue(params.tab);
+  const tab: InventoryTab =
+    rawTab === "packaging" || rawTab === "consignment" ? rawTab : "finished";
+
   const access = await getMastersAccess();
-  const canTransfer = access.role === "admin" || access.role === "editor";
+  const canWrite = access.role === "admin" || access.role === "editor";
 
-  const [finishedResult, packagingResult, distributorResult, locationsResult] =
-    await Promise.all([
-      listFinishedGoodsInventory({
-        location_type: "all",
-        only_in_stock: false,
-        limit: PAGE_LIMIT,
-      }).catch(
-        (): ActionResult<FinishedGoodsInventoryItem[]> => ({
-          data: null,
-          error: FINISHED_FALLBACK,
+  const [finishedResult, packagingResult, distributorResult] = await Promise.all([
+    tab === "finished"
+      ? listFinishedGoodsInventory({
+          location_type: "main_office",
+          only_in_stock: true,
+          limit: PAGE_LIMIT,
+        }).catch(
+          (): ActionResult<FinishedGoodsInventoryItem[]> => ({
+            data: null,
+            error: FINISHED_FALLBACK,
+          }),
+        )
+      : Promise.resolve<ActionResult<FinishedGoodsInventoryItem[]>>({
+          data: [],
+          error: null,
         }),
-      ),
-      listPackagingInventory({
-        location_type: "manufacturer",
-        only_in_stock: true,
-        limit: PAGE_LIMIT,
-      }).catch(
-        (): ActionResult<PackagingInventoryItem[]> => ({
-          data: null,
-          error: PACKAGING_FALLBACK,
+    tab === "packaging"
+      ? listPackagingInventory({
+          location_type: "manufacturer",
+          only_in_stock: true,
+          limit: PAGE_LIMIT,
+        }).catch(
+          (): ActionResult<PackagingInventoryItem[]> => ({
+            data: null,
+            error: PACKAGING_FALLBACK,
+          }),
+        )
+      : Promise.resolve<ActionResult<PackagingInventoryItem[]>>({
+          data: [],
+          error: null,
         }),
-      ),
-      listDistributorInventory({ only_in_stock: true, limit: PAGE_LIMIT }).catch(
-        (): ActionResult<DistributorInventoryItem[]> => ({
-          data: null,
-          error: DISTRIBUTOR_FALLBACK,
+    tab === "consignment"
+      ? listDistributorInventory({ only_in_stock: true, limit: PAGE_LIMIT }).catch(
+          (): ActionResult<DistributorInventoryItem[]> => ({
+            data: null,
+            error: DISTRIBUTOR_FALLBACK,
+          }),
+        )
+      : Promise.resolve<ActionResult<DistributorInventoryItem[]>>({
+          data: [],
+          error: null,
         }),
-      ),
-      listStorageLocations({ is_active: true }).catch(
-        (): ActionResult<StorageLocationRow[]> => ({ data: null, error: LOCATIONS_FALLBACK }),
-      ),
-    ]);
-
-  const [productsResult, materialsResult] = await Promise.all([
-    listProducts().catch(
-      (): ActionResult<ProductListItem[]> => ({ data: null, error: PRODUCTS_FALLBACK }),
-    ),
-    listPackagingMaterials().catch(
-      (): ActionResult<PackagingMaterialListItem[]> => ({
-        data: null,
-        error: MATERIALS_FALLBACK,
-      }),
-    ),
   ]);
 
-  const finishedRows = finishedResult.data ?? [];
-  const finishedGoods = finishedRows.filter(
-    (row) =>
-      row.location_type === "main_office" && (row.on_hand > 0 || row.available > 0),
-  );
+  // Buyer/product/material lookups only power the write drawers; viewers never
+  // receive them and never see the action buttons.
+  const [locationsResult, productsResult, materialsResult] = await Promise.all([
+    canWrite
+      ? listStorageLocations({ is_active: true }).catch(
+          (): ActionResult<StorageLocationRow[]> => ({
+            data: null,
+            error: LOCATIONS_FALLBACK,
+          }),
+        )
+      : Promise.resolve<ActionResult<StorageLocationRow[]>>({ data: [], error: null }),
+    canWrite
+      ? listProducts().catch(
+          (): ActionResult<ProductListItem[]> => ({ data: null, error: PRODUCTS_FALLBACK }),
+        )
+      : Promise.resolve<ActionResult<ProductListItem[]>>({ data: [], error: null }),
+    canWrite
+      ? listPackagingMaterials().catch(
+          (): ActionResult<PackagingMaterialListItem[]> => ({
+            data: null,
+            error: MATERIALS_FALLBACK,
+          }),
+        )
+      : Promise.resolve<ActionResult<PackagingMaterialListItem[]>>({ data: [], error: null }),
+  ]);
 
   const error = [
     finishedResult.error ? formatMasterError(finishedResult.error, FINISHED_FALLBACK) : null,
@@ -105,14 +139,14 @@ export default async function InventoryPage() {
 
   return (
     <InventoryScreen
-      finishedGoods={finishedGoods}
+      initialTab={tab}
+      finishedGoods={finishedResult.data ?? []}
       packaging={packagingResult.data ?? []}
       distributorRows={distributorResult.data ?? []}
-      batchRows={finishedRows}
       locations={locationsResult.data ?? []}
       products={productsResult.data ?? []}
       packagingMaterials={materialsResult.data ?? []}
-      canTransfer={canTransfer}
+      canTransfer={canWrite}
       initialError={error || null}
     />
   );

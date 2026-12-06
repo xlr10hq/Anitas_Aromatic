@@ -6,6 +6,7 @@ import { MagnifierSlashIcon } from "@solar-icons/react/linear";
 import { MasterBadge } from "@/components/masters/badges";
 import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
+import { InlineNotice } from "@/components/ui/inline-notice";
 import { StatusPill } from "@/components/ui/status-pill";
 import { formatDateOnly } from "@/lib/masters";
 import {
@@ -126,9 +127,10 @@ export function FinishedGoodsView({ rows }: FinishedGoodsViewProps) {
   return (
     <div className="space-y-3">
       {rows.length >= PAGE_CAP ? (
-        <p className="rounded-control border border-hairline bg-canvas px-3 py-2 text-[11px] text-muted">
-          Showing the first {PAGE_CAP} batch rows. Use search or the filters to narrow the list.
-        </p>
+        <InlineNotice tone="warning" title={`Showing the first ${PAGE_CAP} batch rows`}>
+          The Main Office batch list is capped. Narrow it with the search or expiry/low-stock
+          filters before acting on a very large catalogue.
+        </InlineNotice>
       ) : null}
 
       <DataTable
