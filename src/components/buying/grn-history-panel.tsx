@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ClipboardAddIcon, MagnifierSlashIcon } from "@solar-icons/react/linear";
 
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
 import { EmptyState } from "@/components/ui/empty-state";
 import { TextInput } from "@/components/ui/form-controls";
+import { InlineNotice } from "@/components/ui/inline-notice";
 import { StatusPill } from "@/components/ui/status-pill";
 import { cx } from "@/lib/cx";
 import { formatDateOnly } from "@/lib/masters";
@@ -23,6 +24,8 @@ export interface GrnHistoryPanelProps {
   initialType: PoType | "";
   initialOffset: number;
   hasMore: boolean;
+  offsetCapped: boolean;
+  atCap: boolean;
   canReceive: boolean;
   error: string | null;
   onLogGrn: () => void;
@@ -53,6 +56,8 @@ export function GrnHistoryPanel({
   initialType,
   initialOffset,
   hasMore,
+  offsetCapped,
+  atCap,
   canReceive,
   error,
   onLogGrn,
@@ -62,10 +67,21 @@ export function GrnHistoryPanel({
   const [search, setSearch] = useState(initialSearch);
   const [type, setType] = useState<PoType | "">(initialType);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const lastPushedSearchRef = useRef(initialSearch);
+  const lastPushedTypeRef = useRef<PoType | "">(initialType);
 
   useEffect(() => {
+    if (
+      initialSearch === lastPushedSearchRef.current &&
+      initialType === lastPushedTypeRef.current
+    ) {
+      return;
+    }
+
     setSearch(initialSearch);
     setType(initialType);
+    lastPushedSearchRef.current = initialSearch;
+    lastPushedTypeRef.current = initialType;
   }, [initialSearch, initialType]);
 
   // Preserve the PO filters (`q`, `status`) while changing GRN filters.
@@ -82,6 +98,8 @@ export function GrnHistoryPanel({
     }
 
     const query = params.toString();
+    lastPushedSearchRef.current = nextSearch.trim();
+    lastPushedTypeRef.current = nextType;
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
@@ -263,6 +281,13 @@ export function GrnHistoryPanel({
         </p>
       </section>
 
+      {offsetCapped ? (
+        <InlineNotice tone="warning" title="Deep paging is limited to 5,000 GRNs">
+          Narrow the results with search, the type filter or a linked purchase order rather than
+          paging further.
+        </InlineNotice>
+      ) : null}
+
       {/* Filters are server-backed above, so DataTable's empty toolbar is hidden. */}
       <div className="[&>section>div:first-child]:hidden">
         <DataTable
@@ -338,7 +363,7 @@ export function GrnHistoryPanel({
           <Button
             variant="secondary"
             size="sm"
-            disabled={!hasMore}
+            disabled={!hasMore || atCap}
             onClick={() => navigate(search, type, initialOffset + GRN_PAGE_SIZE)}
           >
             Next

@@ -83,6 +83,42 @@ function todayIso(): string {
   return `${now.getFullYear()}-${`${now.getMonth() + 1}`.padStart(2, "0")}-${`${now.getDate()}`.padStart(2, "0")}`;
 }
 
+/**
+ * An ambiguous transport failure may have committed the GRN, so the
+ * reconciliation gate survives closing/reopening the drawer in this tab.
+ */
+const UNCERTAIN_GRN_PREFIX = "grn_uncertain_";
+
+function readUncertainCommit(poId: string): boolean {
+  if (!poId || typeof window === "undefined") {
+    return false;
+  }
+
+  try {
+    return window.sessionStorage.getItem(`${UNCERTAIN_GRN_PREFIX}${poId}`) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeUncertainCommit(poId: string, uncertain: boolean): void {
+  if (!poId || typeof window === "undefined") {
+    return;
+  }
+
+  try {
+    const key = `${UNCERTAIN_GRN_PREFIX}${poId}`;
+
+    if (uncertain) {
+      window.sessionStorage.setItem(key, "1");
+    } else {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Storage can be unavailable (private mode); the in-memory gate still applies.
+  }
+}
+
 function numeric(value: string): number {
   return value.trim() === "" ? 0 : Number(value);
 }
@@ -180,13 +216,14 @@ export function LogGrnDrawer({
     setFieldErrors({});
     setLineErrors({});
     setGate2(false);
-    setUncertainCommit(false);
     setReconcileConfirmed(false);
     setProductLookupError(null);
     setReceivedDate(todayIso());
     setInvoiceNumber("");
     setNotes("");
-    setSelectedPoId(initialPoId ?? "");
+    const nextPoId = initialPoId ?? "";
+    setSelectedPoId(nextPoId);
+    setUncertainCommit(readUncertainCommit(nextPoId));
   }, [open, initialPoId]);
 
   useEffect(() => {
@@ -512,6 +549,7 @@ export function LogGrnDrawer({
         return;
       }
 
+      writeUncertainCommit(selectedPoId, false);
       setUncertainCommit(false);
       setReconcileConfirmed(false);
       setSubmitted(result.data);
@@ -523,6 +561,7 @@ export function LogGrnDrawer({
       }
 
       const detail = formatMasterError(cause, "");
+      writeUncertainCommit(selectedPoId, true);
       setUncertainCommit(true);
       setReconcileConfirmed(false);
       setError(
@@ -661,10 +700,11 @@ export function LogGrnDrawer({
                   id={`${formId}-po`}
                   value={selectedPoId}
                   onChange={(event) => {
-                    setSelectedPoId(event.target.value);
+                    const nextPoId = event.target.value;
+                    setSelectedPoId(nextPoId);
                     setSubmitted(null);
                     setGate2(false);
-                    setUncertainCommit(false);
+                    setUncertainCommit(readUncertainCommit(nextPoId));
                     setReconcileConfirmed(false);
                     setPreview(null);
                   }}
@@ -1153,7 +1193,13 @@ export function LogGrnDrawer({
                     label="I verified this delivery is not already in GRN History"
                     description="Required before a retry after an ambiguous network failure."
                     checked={reconcileConfirmed}
-                    onCheckedChange={setReconcileConfirmed}
+                    onCheckedChange={(checked) => {
+                      setReconcileConfirmed(checked);
+
+                      if (checked) {
+                        writeUncertainCommit(selectedPoId, false);
+                      }
+                    }}
                   />
                   {fieldErrors.reconcile ? (
                     <p className="text-[11px] leading-5 text-status-critical">
