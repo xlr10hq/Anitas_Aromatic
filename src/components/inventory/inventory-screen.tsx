@@ -1,249 +1,259 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { FactoryIcon } from "@solar-icons/react/bold-duotone";
-import { MagnifierSlashIcon, UploadSquareIcon } from "@solar-icons/react/linear";
+import { useState } from "react";
+import { AddIcon, ClipboardListIcon, UsersGroupRoundedIcon } from "@solar-icons/react/linear";
 
-import { MasterBadge } from "@/components/masters/badges";
+import { DistributorInventoryView } from "@/components/inventory/distributor-inventory-view";
+import { FinishedGoodsView } from "@/components/inventory/finished-goods-view";
+import { PackagingFactoriesView } from "@/components/inventory/packaging-factories-view";
 import {
   PackagingTransferDrawer,
   type PackagingTransferSaved,
 } from "@/components/inventory/packaging-transfer-drawer";
+import {
+  TransferDistributorDrawer,
+  type DistributorTransferSaved,
+} from "@/components/inventory/transfer-distributor-drawer";
+import {
+  AssembleKitDrawer,
+  type AssembleKitSaved,
+} from "@/components/inventory/assemble-kit-drawer";
+import {
+  StockAdjustmentDrawer,
+  type StockAdjustmentSaved,
+} from "@/components/inventory/stock-adjustment-drawer";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
-import { DataTable, type DataTableColumn, type DataTableTab } from "@/components/ui/data-table";
-import { EmptyState } from "@/components/ui/empty-state";
 import { InlineNotice } from "@/components/ui/inline-notice";
-import { StatusPill } from "@/components/ui/status-pill";
-import { PACKAGING_CATEGORY_LABELS } from "@/lib/masters";
-import { packagingStockStatus } from "@/lib/procurement";
+import { cx } from "@/lib/cx";
 import type {
-  FactoryPackagingBalanceGroup,
-  FactoryPackagingBalanceItem,
-} from "@/modules/procurement/types";
-import type { PackagingMaterialListItem } from "@/modules/masters/types";
+  DistributorInventoryItem,
+  FinishedGoodsInventoryItem,
+  PackagingInventoryItem,
+} from "@/modules/inventory/types";
+import type {
+  PackagingMaterialListItem,
+  ProductListItem,
+} from "@/modules/masters/types";
 import type { StorageLocationRow } from "@/types/database";
 
-interface FactoryPackagingRow extends FactoryPackagingBalanceItem {
-  location_id: string;
-  location_name: string;
-  supplier_name: string | null;
-}
-
-function toRows(groups: readonly FactoryPackagingBalanceGroup[]): FactoryPackagingRow[] {
-  return groups.flatMap((group) =>
-    group.items.map((item) => ({
-      ...item,
-      location_id: group.location_id,
-      location_name: group.location_name,
-      supplier_name: group.supplier_name,
-    })),
-  );
-}
-
-function getSearchText(row: FactoryPackagingRow): string {
-  return [
-    row.location_name,
-    row.supplier_name,
-    row.packaging_code,
-    row.name,
-    PACKAGING_CATEGORY_LABELS[row.category],
-    String(row.reorder_point),
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
+type InventoryView = "finished" | "packaging" | "distributor";
 
 export interface InventoryScreenProps {
-  groups: FactoryPackagingBalanceGroup[];
+  finishedGoods: FinishedGoodsInventoryItem[];
+  packaging: PackagingInventoryItem[];
+  distributorRows: DistributorInventoryItem[];
+  /** All finished-goods batches (Main Office + consignment) for adjustments. */
+  batchRows: FinishedGoodsInventoryItem[];
   locations: StorageLocationRow[];
+  products: ProductListItem[];
   packagingMaterials: PackagingMaterialListItem[];
   canTransfer: boolean;
   initialError: string | null;
 }
 
 export function InventoryScreen({
-  groups,
+  finishedGoods,
+  packaging,
+  distributorRows,
+  batchRows,
   locations,
+  products,
   packagingMaterials,
   canTransfer,
   initialError,
 }: InventoryScreenProps) {
+  const [view, setView] = useState<InventoryView>("finished");
   const [error] = useState(initialError);
   const [notice, setNotice] = useState<string | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [transfer, setTransfer] = useState(false);
+  const [distributorTransfer, setDistributorTransfer] = useState(false);
+  const [assemble, setAssemble] = useState(false);
+  const [adjust, setAdjust] = useState(false);
 
-  const rows = useMemo(() => toRows(groups), [groups]);
+  const mainOfficeBatches = batchRows.filter(
+    (row) =>
+      row.location_type === "main_office" &&
+      row.available > 0 &&
+      row.expiry_status !== "expired",
+  );
+  const kits = products.filter(
+    (product) =>
+      product.product_type === "combo_kit" &&
+      product.kit_packing_mode === "pre_packed" &&
+      product.is_active,
+  );
 
-  const tabs = useMemo<readonly DataTableTab<FactoryPackagingRow>[]>(() => {
-    const factoryTabs: DataTableTab<FactoryPackagingRow>[] = [
-      { id: "all", label: `All factories (${rows.length})` },
-    ];
-
-    for (const group of groups) {
-      factoryTabs.push({
-        id: group.location_id,
-        label: `${group.location_name} (${group.items.length})`,
-        predicate: (row) => row.location_id === group.location_id,
-      });
-    }
-
-    return factoryTabs;
-  }, [groups, rows.length]);
-
-  const filters = [
-    {
-      id: "shortage",
-      label: "Shortages only",
-      predicate: (row: FactoryPackagingRow) => row.available <= 0,
-    },
-    {
-      id: "below-reorder",
-      label: "Below reorder point",
-      predicate: (row: FactoryPackagingRow) =>
-        row.reorder_point > 0 && row.available < row.reorder_point,
-    },
+  const tabs: ReadonlyArray<{ id: InventoryView; label: string }> = [
+    { id: "finished", label: `Finished Goods (${finishedGoods.length})` },
+    { id: "packaging", label: `Packaging at Factories (${packaging.length})` },
+    { id: "distributor", label: `Distributor Consignment (${distributorRows.length})` },
   ];
 
-  const columns: DataTableColumn<FactoryPackagingRow>[] = [
-    {
-      id: "factory",
-      header: "Factory Warehouse",
-      cell: (row) => (
-        <div className="max-w-[200px]">
-          <p className="truncate text-[13px] font-medium text-ink">{row.location_name}</p>
-          {row.supplier_name ? (
-            <p className="truncate text-[11px] text-muted">{row.supplier_name}</p>
-          ) : null}
-        </div>
-      ),
-    },
-    {
-      id: "material",
-      header: "Packaging Material",
-      cell: (row) => (
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="tnum w-fit rounded-md border border-hairline bg-canvas px-1.5 py-0.5 text-[11px] font-medium text-ink">
-            {row.packaging_code}
-          </span>
-          <span className="block max-w-[220px] truncate text-[13px] text-ink">{row.name}</span>
-        </div>
-      ),
-    },
-    {
-      id: "category",
-      header: "Category",
-      cell: (row) => <MasterBadge>{PACKAGING_CATEGORY_LABELS[row.category]}</MasterBadge>,
-    },
-    {
-      id: "on_hand",
-      header: "On Hand",
-      align: "end",
-      cell: (row) => <span className="tnum text-[13px] text-ink">{row.on_hand}</span>,
-    },
-    {
-      id: "reserved",
-      header: "Reserved",
-      align: "end",
-      cell: (row) => <span className="tnum text-[13px] text-muted">{row.reserved}</span>,
-    },
-    {
-      id: "available",
-      header: "Available",
-      align: "end",
-      cell: (row) => (
-        <span className="tnum text-[13px] font-medium text-ink">{row.available}</span>
-      ),
-    },
-    {
-      id: "reorder",
-      header: "Reorder Point",
-      align: "end",
-      cell: (row) => <span className="tnum text-[13px] text-muted">{row.reorder_point}</span>,
-    },
-    {
-      id: "status",
-      header: "Status",
-      cell: (row) => {
-        const status = packagingStockStatus(row.available, row.reorder_point);
-
-        return <StatusPill tone={status.tone} label={status.label} />;
-      },
-    },
-  ];
-
-  function handleSaved(saved: PackagingTransferSaved) {
-    setDrawerOpen(false);
+  function handlePackagingSaved(saved: PackagingTransferSaved) {
+    setTransfer(false);
     setNotice(
       `Sent ${saved.quantity} × ${saved.materialLabel} to ${saved.factoryName}. Transfer ${saved.result.transfer_id.slice(0, 8)}…`,
     );
   }
 
-  const emptyState =
-    rows.length === 0 ? (
-      <EmptyState
-        icon={FactoryIcon}
-        title="No factory packaging yet"
-        description="Send bottles, caps, labels and boxes to a manufacturer factory to see their balances here."
-        action={
-          canTransfer ? (
-            <Button leadingIcon={UploadSquareIcon} onClick={() => setDrawerOpen(true)}>
-              Send Packaging to Factory
-            </Button>
-          ) : undefined
-        }
-      />
-    ) : (
-      <EmptyState
-        icon={MagnifierSlashIcon}
-        title="No packaging matches"
-        description="Try another factory, clear the search, or remove the shortage filters."
-      />
+  function handleDistributorSaved(saved: DistributorTransferSaved) {
+    setDistributorTransfer(false);
+    setNotice(
+      `Transferred ${saved.quantity} × ${saved.productLabel} (batch ${saved.batchNumber}) to ${saved.destinationName}. Transfer ${saved.result.transfer_id.slice(0, 8)}…`,
     );
+  }
+
+  function handleAssembled(saved: AssembleKitSaved) {
+    setAssemble(false);
+    setNotice(
+      `Assembled ${saved.quantity} × ${saved.kitLabel}. Assembly ${saved.result.assembly_number} is recorded.`,
+    );
+  }
+
+  function handleAdjusted(saved: StockAdjustmentSaved) {
+    setAdjust(false);
+    setNotice(
+      `Adjustment ${saved.result.adjustment_number} recorded for ${saved.itemLabel} at ${saved.locationName}.`,
+    );
+  }
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Inventory"
-        description="Packaging stock held at each manufacturer factory, with reorder thresholds and shortage signals."
+        description="Finished goods, factory packaging and distributor consignment balances with Gate 2 receiving, Gate 3 corrections, transfers and kit assembly."
         actions={
           canTransfer ? (
-            <Button leadingIcon={UploadSquareIcon} onClick={() => setDrawerOpen(true)}>
-              Send Packaging to Factory
-            </Button>
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={UsersGroupRoundedIcon}
+                onClick={() => {
+                  setNotice(null);
+                  setDistributorTransfer(true);
+                }}
+              >
+                Transfer to Distributor
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={AddIcon}
+                onClick={() => {
+                  setNotice(null);
+                  setAssemble(true);
+                }}
+              >
+                Assemble Kits
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                leadingIcon={ClipboardListIcon}
+                onClick={() => {
+                  setNotice(null);
+                  setAdjust(true);
+                }}
+              >
+                Stock Adjustment &amp; Audit
+              </Button>
+            </>
           ) : null
         }
       />
 
       {error ? (
-        <InlineNotice tone="critical" title="Could not load factory packaging">
+        <InlineNotice tone="critical" title="Could not load inventory">
           {error}
         </InlineNotice>
       ) : null}
 
       {notice ? <InlineNotice tone="healthy" title={notice} /> : null}
 
-      <DataTable
-        label="Packaging at factories"
-        columns={columns}
-        rows={rows}
-        getRowId={(row) => `${row.location_id}-${row.packaging_material_id}`}
-        getSearchText={getSearchText}
-        searchPlaceholder="Search factory, material or code"
-        tabs={tabs}
-        defaultTabId="all"
-        tabVariant="segmented"
-        filters={filters}
-        emptyState={emptyState}
-      />
+      <div
+        role="group"
+        aria-label="Inventory views"
+        className="flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full border border-hairline bg-surface p-1"
+      >
+        {tabs.map((tab) => {
+          const isActive = view === tab.id;
 
-      {drawerOpen ? (
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => setView(tab.id)}
+              className={cx(
+                "whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors",
+                isActive
+                  ? "bg-action text-action-ink"
+                  : "text-muted hover:bg-elevated hover:text-ink",
+              )}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {view === "finished" ? <FinishedGoodsView rows={finishedGoods} /> : null}
+
+      {view === "packaging" ? (
+        <PackagingFactoriesView
+          rows={packaging}
+          canTransfer={canTransfer}
+          onTransfer={() => {
+            setNotice(null);
+            setTransfer(true);
+          }}
+        />
+      ) : null}
+
+      {view === "distributor" ? (
+        <DistributorInventoryView rows={distributorRows} />
+      ) : null}
+
+      {transfer ? (
         <PackagingTransferDrawer
           open
           locations={locations}
+          packagingMaterials={packagingMaterials.filter((material) => material.is_active)}
+          onClose={() => setTransfer(false)}
+          onSaved={handlePackagingSaved}
+        />
+      ) : null}
+
+      {distributorTransfer ? (
+        <TransferDistributorDrawer
+          open
+          batches={mainOfficeBatches}
+          locations={locations}
+          onClose={() => setDistributorTransfer(false)}
+          onSaved={handleDistributorSaved}
+        />
+      ) : null}
+
+      {assemble ? (
+        <AssembleKitDrawer
+          open
+          kits={kits}
+          onClose={() => setAssemble(false)}
+          onSaved={handleAssembled}
+        />
+      ) : null}
+
+      {adjust ? (
+        <StockAdjustmentDrawer
+          open
+          locations={locations}
+          products={products}
           packagingMaterials={packagingMaterials}
-          onClose={() => setDrawerOpen(false)}
-          onSaved={handleSaved}
+          batches={batchRows}
+          onClose={() => setAdjust(false)}
+          onSaved={handleAdjusted}
         />
       ) : null}
     </div>
