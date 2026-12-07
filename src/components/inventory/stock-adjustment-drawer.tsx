@@ -65,6 +65,8 @@ const RTO_REASONS: readonly StockAdjustmentReason[] = [
   "marketplace_rto_damaged",
 ];
 
+const AUDIT_LIMIT = 50;
+
 function formatAuditTime(value: string): string {
   const date = new Date(value);
 
@@ -214,7 +216,7 @@ export function StockAdjustmentDrawer({
     setAuditLoading(true);
     setAuditError(null);
 
-    listStockAdjustments({ limit: 5 })
+    listStockAdjustments({ limit: AUDIT_LIMIT })
       .then((result) => {
         if (cancelled) {
           return;
@@ -248,6 +250,23 @@ export function StockAdjustmentDrawer({
       cancelled = true;
     };
   }, [open, auditToken]);
+
+  const auditEntries = useMemo(() => {
+    const ranked = auditRows.map((row) => ({
+      row,
+      matchesItem: Boolean(itemId) && row.item_id === itemId,
+      matchesBatch: Boolean(batchId) && row.batch_id === batchId,
+    }));
+
+    // Array.prototype.sort is stable, so newest-first order survives within
+    // each group while the selected item/batch floats to the top.
+    return ranked.sort((a, b) => {
+      const rank = (entry: { matchesItem: boolean; matchesBatch: boolean }) =>
+        entry.matchesBatch ? 2 : entry.matchesItem ? 1 : 0;
+
+      return rank(b) - rank(a);
+    });
+  }, [auditRows, itemId, batchId]);
 
   const items = itemType === "product" ? products : packagingMaterials;
   const selectedItem = items.find((item) => item.id === itemId) ?? null;
@@ -362,6 +381,10 @@ export function StockAdjustmentDrawer({
 
     if (uncertain && !reconcile) {
       errors.reconcile = "Verify the adjustment ledger before retrying.";
+    } else if (uncertain && auditError) {
+      errors.reconcile = "Refresh the audit log before acknowledging the retry.";
+    } else if (uncertain && auditLoading) {
+      errors.reconcile = "Wait for the audit log to finish reloading.";
     }
 
     setFieldErrors(errors);
@@ -434,6 +457,9 @@ export function StockAdjustmentDrawer({
       setUncertainSubmission(lockKey, true);
       setUncertain(true);
       setReconcile(false);
+      // Pull the audit log immediately so the operator can check whether this
+      // inspection already committed before acknowledging a retry.
+      setAuditToken((token) => token + 1);
       setError(
         `The adjustment status is uncertain — the server may already have recorded it. Verify the ledger before retrying.${
           detail ? ` ${detail}` : ""
@@ -479,7 +505,7 @@ export function StockAdjustmentDrawer({
                 pending ||
                 batchLoading ||
                 !acknowledged ||
-                (uncertain && !reconcile)
+                (uncertain && (!reconcile || auditLoading || Boolean(auditError)))
               }
             >
               {pending ? "Recording…" : "Commit adjustment"}
@@ -758,18 +784,26 @@ export function StockAdjustmentDrawer({
                 <ToggleField
                   id={`${formId}-reconcile`}
                   label="I verified this adjustment is not already in the audit ledger"
+                  description={
+                    auditError
+                      ? "Refresh the audit log before acknowledging this retry."
+                      : auditLoading
+                        ? "Waiting for the audit log to reload…"
+                        : "Acknowledgement unlocks retry for this form session only."
+                  }
                   checked={reconcile}
-                  onCheckedChange={(checked) => {
-                    setReconcile(checked);
-
-                    if (checked) {
-                      setUncertainSubmission(lockKey, false);
-                    }
-                  }}
+                  disabled={auditLoading || Boolean(auditError)}
+                  onCheckedChange={setReconcile}
                 />
                 {fieldErrors.reconcile ? (
                   <p className="text-[11px] leading-5 text-status-critical">
                     {fieldErrors.reconcile}
+                  </p>
+                ) : null}
+                {auditError ? (
+                  <p className="text-[11px] leading-5 text-status-critical">
+                    The audit log could not be loaded. Use Refresh Audit Log before
+                    acknowledging this retry.
                   </p>
                 ) : null}
               </div>
@@ -787,11 +821,22 @@ export function StockAdjustmentDrawer({
           <section className="space-y-2 border-t border-hairline pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-[13px] font-semibold text-ink">Recent adjustment audit</h3>
-              <StatusPill tone="neutral" label="Gate 3 log" />
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setAuditToken((token) => token + 1)}
+                  disabled={auditLoading}
+                >
+                  Refresh Audit Log
+                </Button>
+                <StatusPill tone="neutral" label="Gate 3 log" />
+              </div>
             </div>
             <p className="text-[11px] leading-5 text-muted">
               Use this log to verify whether an uncertain adjustment already committed before
-              acknowledging a retry.
+              acknowledging a retry. The latest {AUDIT_LIMIT} rows are loaded, and the selected
+              item/batch is pinned first.
             </p>
 
             {auditLoading ? (
@@ -808,17 +853,31 @@ export function StockAdjustmentDrawer({
               </p>
             ) : (
               <ul className="divide-y divide-hairline rounded-control border border-hairline">
-                {auditRows.map((row) => (
-                  <li key={row.id} className="space-y-1 px-3 py-2">
+                {auditEntries.map(({ row, matchesItem, matchesBatch }) => (
+                  <li
+                    key={row.id}
+                    className={
+                      matchesItem
+                        ? "space-y-1 bg-canvas px-3 py-2"
+                        : "space-y-1 px-3 py-2"
+                    }
+                  >
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <p className="tnum text-[11px] font-medium text-ink">
                         {row.adjustment_number} ·{" "}
                         {row.quantity_change > 0 ? "+" : ""}
                         {row.quantity_change}
                       </p>
-                      <span className="tnum text-[10px] text-muted">
-                        {formatAuditTime(row.created_at)}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {matchesBatch ? (
+                          <StatusPill tone="healthy" label="Selected batch" />
+                        ) : matchesItem ? (
+                          <StatusPill tone="neutral" label="Selected item" />
+                        ) : null}
+                        <span className="tnum text-[10px] text-muted">
+                          {formatAuditTime(row.created_at)}
+                        </span>
+                      </div>
                     </div>
                     <p className="truncate text-[12px] text-ink">
                       {row.item_code ?? ""} {row.item_name ?? ""}

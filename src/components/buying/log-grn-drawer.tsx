@@ -1184,11 +1184,9 @@ export function LogGrnDrawer({
                     description="Required before a retry after an ambiguous network failure."
                     checked={reconcileConfirmed}
                     onCheckedChange={(checked) => {
+                      // Acknowledging only unlocks this form session; the lock
+                      // is cleared by the replacement submission's response.
                       setReconcileConfirmed(checked);
-
-                      if (checked) {
-                        writeUncertainCommit(selectedPoId, false);
-                      }
                     }}
                   />
                   {fieldErrors.reconcile ? (

@@ -477,11 +477,9 @@ export function TransferDistributorDrawer({
                 label="I verified this transfer is not already in the stock ledger"
                 checked={reconcile}
                 onCheckedChange={(checked) => {
+                  // Acknowledging only unlocks this form session; the lock is
+                  // cleared by the replacement submission's server response.
                   setReconcile(checked);
-
-                  if (checked) {
-                    setUncertainSubmission(lockKey, false);
-                  }
                 }}
               />
               {fieldErrors.reconcile ? (

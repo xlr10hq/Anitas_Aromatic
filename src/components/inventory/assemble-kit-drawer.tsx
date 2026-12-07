@@ -657,11 +657,9 @@ export function AssembleKitDrawer({
                   label="I verified this assembly is not already in the ledger"
                   checked={reconcile}
                   onCheckedChange={(checked) => {
+                    // Acknowledging only unlocks this form session; the lock is
+                    // cleared by the replacement submission's server response.
                     setReconcile(checked);
-
-                    if (checked) {
-                      setUncertainSubmission(lockKey, false);
-                    }
                   }}
                 />
                 {fieldErrors.reconcile ? (
