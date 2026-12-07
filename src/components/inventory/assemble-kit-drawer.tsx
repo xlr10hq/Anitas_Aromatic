@@ -300,6 +300,15 @@ export function AssembleKitDrawer({
     }
   }
 
+  function dismissUncertain(): void {
+    // The operator verified the original assembly actually committed; drop the
+    // local gate without assembling a duplicate kit.
+    setUncertainSubmission(lockKey, false);
+    setUncertain(false);
+    setReconcile(false);
+    setError(null);
+  }
+
   return (
     <SlideOverDrawer
       open={open}
@@ -667,6 +676,13 @@ export function AssembleKitDrawer({
                     {fieldErrors.reconcile}
                   </p>
                 ) : null}
+                <p className="text-[11px] leading-5 text-muted">
+                  Already verified the original assembly posted? Dismiss the warning without
+                  assembling again.
+                </p>
+                <Button variant="secondary" size="sm" fullWidth onClick={dismissUncertain}>
+                  Confirmed already posted — dismiss lock
+                </Button>
               </div>
             ) : null}
           </fieldset>

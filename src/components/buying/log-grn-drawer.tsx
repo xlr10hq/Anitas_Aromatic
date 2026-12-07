@@ -566,6 +566,15 @@ export function LogGrnDrawer({
     }
   }
 
+  function dismissUncertainCommit(): void {
+    // The operator verified the original receipt committed in GRN History;
+    // drop the local gate without posting a duplicate GRN.
+    writeUncertainCommit(selectedPoId, false);
+    setUncertainCommit(false);
+    setReconcileConfirmed(false);
+    setError(null);
+  }
+
   const hasShortage = preview?.has_shortage ?? false;
   const wastageOnlyLines = lines.filter(
     (line) =>
@@ -1194,6 +1203,18 @@ export function LogGrnDrawer({
                       {fieldErrors.reconcile}
                     </p>
                   ) : null}
+                  <p className="text-[11px] leading-5 text-muted">
+                    Already verified the original GRN posted in GRN History? Dismiss the warning
+                    without posting a duplicate receipt.
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    fullWidth
+                    onClick={dismissUncertainCommit}
+                  >
+                    Confirmed already posted — dismiss lock
+                  </Button>
                 </div>
               ) : null}
 

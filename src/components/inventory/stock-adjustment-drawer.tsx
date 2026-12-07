@@ -470,6 +470,15 @@ export function StockAdjustmentDrawer({
     }
   }
 
+  function dismissUncertain(): void {
+    // The operator verified the original adjustment actually committed in the
+    // audit ledger; drop the local gate without recording a duplicate.
+    setUncertainSubmission(lockKey, false);
+    setUncertain(false);
+    setReconcile(false);
+    setError(null);
+  }
+
   return (
     <SlideOverDrawer
       open={open}
@@ -806,6 +815,13 @@ export function StockAdjustmentDrawer({
                     acknowledging this retry.
                   </p>
                 ) : null}
+                <p className="text-[11px] leading-5 text-muted">
+                  Already verified the original adjustment posted in the audit log? Dismiss the
+                  warning without recording it again.
+                </p>
+                <Button variant="secondary" size="sm" fullWidth onClick={dismissUncertain}>
+                  Confirmed already posted — dismiss lock
+                </Button>
               </div>
             ) : null}
 

@@ -294,6 +294,15 @@ export function TransferDistributorDrawer({
     }
   }
 
+  function dismissUncertain(): void {
+    // The operator verified the original request actually committed; drop the
+    // local gate without sending a duplicate write.
+    setUncertainSubmission(lockKey, false);
+    setUncertain(false);
+    setReconcile(false);
+    setError(null);
+  }
+
   return (
     <SlideOverDrawer
       open={open}
@@ -487,6 +496,13 @@ export function TransferDistributorDrawer({
                   {fieldErrors.reconcile}
                 </p>
               ) : null}
+              <p className="text-[11px] leading-5 text-muted">
+                Already verified the original transfer posted? Dismiss the warning without
+                resubmitting.
+              </p>
+              <Button variant="secondary" size="sm" fullWidth onClick={dismissUncertain}>
+                Confirmed already posted — dismiss lock
+              </Button>
             </div>
           ) : null}
         </fieldset>
