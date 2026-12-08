@@ -5,14 +5,19 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer, type ViteDevServer } from "vite";
 
-import type { InventoryScreenProps } from "@/components/inventory/inventory-screen";
+import type { InventoryScreen as InventoryScreenComponent, InventoryScreenProps } from "@/components/inventory/inventory-screen";
+import type { GrnHistoryPanel as GrnHistoryPanelComponent } from "@/components/buying/grn-history-panel";
+import type { AssembleKitDrawer as AssembleKitDrawerComponent } from "@/components/inventory/assemble-kit-drawer";
+import type { StockAdjustmentDrawer as StockAdjustmentDrawerComponent } from "@/components/inventory/stock-adjustment-drawer";
+import type { TransferDistributorDrawer as TransferDistributorDrawerComponent } from "@/components/inventory/transfer-distributor-drawer";
 import type { BuyingScreenProps } from "@/components/buying/buying-screen";
 import type { FinishedGoodsView as FinishedGoodsViewComponent, FinishedGoodsViewProps } from "@/components/inventory/finished-goods-view";
 import type { DistributorInventoryView as DistributorInventoryViewComponent, DistributorInventoryViewProps } from "@/components/inventory/distributor-inventory-view";
 import type { PackagingFactoriesView as PackagingFactoriesViewComponent, PackagingFactoriesViewProps } from "@/components/inventory/packaging-factories-view";
 import type { FinishedGoodsInventoryItem, PackagingInventoryItem } from "@/modules/inventory/types";
 import type { GrnListItem } from "@/modules/procurement/types";
-import type { UserRole } from "@/types/database";
+import type { ProductListItem } from "@/modules/masters/types";
+import type { StorageLocationRow, UserRole } from "@/types/database";
 
 type SearchParams = Record<string, string | string[] | undefined>;
 type Page<Props> = (input: {
@@ -20,6 +25,8 @@ type Page<Props> = (input: {
 }) => Promise<{ props: Props }>;
 
 const mockModule = "/__inventory-and-grn-test-actions.js";
+const navigationModule = "/__test-navigation.js";
+const drawerModule = "/__test-drawer.js";
 const replacements = {
   "@/components/inventory/inventory-screen": ["InventoryScreen"],
   "@/components/buying/buying-screen": ["BuyingScreen"],
@@ -29,11 +36,15 @@ const replacements = {
     "listPackagingInventory",
     "listDistributorInventory",
   ],
+  "@/modules/inventory/adjustments": ["listStockAdjustments", "adjustStockManually"],
+  "@/modules/inventory/kit-assembly": ["getKitAssemblyPreview", "assemblePrepackedKits"],
+  "@/modules/inventory/transfers": ["transferDistributorStock"],
+  "@/modules/procurement/transfers": ["transferPackagingToFactory"],
   "@/modules/masters/locations": ["listStorageLocations"],
   "@/modules/masters/packaging": ["listPackagingMaterials"],
   "@/modules/masters/products": ["listProducts"],
   "@/modules/masters/suppliers": ["listSuppliers"],
-  "@/modules/procurement/grns": ["listGrns"],
+  "@/modules/procurement/grns": ["listGrns", "getGrnDetail"],
   "@/modules/procurement/purchase-orders": ["listPurchaseOrders"],
   "@/modules/procurement/reorder-queue": ["getReorderQueue"],
 };
@@ -67,6 +78,8 @@ before(async () => {
     oxc: { jsx: { runtime: "automatic" } },
     resolve: {
       alias: [
+        { find: "next/navigation", replacement: navigationModule },
+        { find: "@/components/ui/slide-over-drawer", replacement: drawerModule },
         ...Object.keys(replacements).map((find) => ({ find, replacement: mockModule })),
         { find: "@", replacement: fileURLToPath(new URL("../../", import.meta.url)).replace(/\/$/, "") },
       ],
@@ -75,9 +88,26 @@ before(async () => {
       name: "inventory-and-grn-test-actions",
       enforce: "pre",
       resolveId(id) {
-        if (id === mockModule) return id;
+        if ([mockModule, navigationModule, drawerModule].includes(id)) return id;
       },
       load(id) {
+        if (id === navigationModule) {
+          return `
+            export const usePathname = () => "/test";
+            export const useRouter = () => ({
+              replace: () => { throw new Error("Unexpected navigation during render"); },
+              refresh: () => { throw new Error("Unexpected refresh during render"); },
+            });
+          `;
+        }
+        if (id === drawerModule) {
+          // Render the form and footer directly; the shared shell uses a browser portal.
+          return `
+            import { createElement, Fragment } from "react";
+            export const SlideOverDrawer = ({ open, children, footer }) =>
+              open ? createElement(Fragment, null, children, footer) : null;
+          `;
+        }
         if (id !== mockModule) return;
         const actionExports = exportsToStub
           .filter((name) => !["InventoryScreen", "BuyingScreen", "getMastersAccess"].includes(name))
@@ -183,8 +213,28 @@ test("inventory separates the active tab failure from sanitized drawer lookup fa
   assert.equal(props.lookupError, "Could not load products for the inventory drawers.");
 });
 
-function receipts(count: number): Pick<GrnListItem, "id">[] {
-  return Array.from({ length: count }, (_, index) => ({ id: `receipt-${index + 1}` }));
+function receipts(count: number): GrnListItem[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `receipt-${index + 1}`,
+    grn_number: `GRN-${index + 1}`,
+    purchase_order_id: "purchase-order",
+    po_number: "PO-1",
+    po_type: "packaging",
+    supplier_id: "supplier",
+    supplier_name: "Manufacturer",
+    delivery_location_id: "factory",
+    delivery_location_name: "Factory",
+    received_date: "2026-01-01",
+    supplier_invoice_number: null,
+    notes: null,
+    received_by: "receiver",
+    received_by_name: "Receiving clerk",
+    item_count: 1,
+    received_qty_total: 1,
+    damaged_qty_total: 0,
+    packaging_wastage_qty_total: 0,
+    created_at: "2026-01-01T10:00:00Z",
+  }));
 }
 
 for (const { query, offset, capped, atCap, count, hasMore } of [
@@ -344,4 +394,188 @@ test("factory packaging shows the warehouse shortage and hides sending controls 
     renderToStaticMarkup(createElement(PackagingFactoriesView, { ...props, canTransfer: true })),
     /Send Packaging to Factory/,
   );
+});
+
+test("inventory renders only the selected tab's count and error and hides write controls from viewers", async () => {
+  const { InventoryScreen } = await vite.ssrLoadModule(
+    "/src/components/inventory/inventory-screen.tsx",
+  ) as { InventoryScreen: typeof InventoryScreenComponent };
+
+  const { props } = await inventoryPage({
+    searchParams: Promise.resolve({ tab: "packaging" }),
+  });
+  const screenProps: InventoryScreenProps = {
+    ...props,
+    finishedGoods: [batch],
+    packaging: Array.from({ length: 500 }, (_, index) => ({
+      ...packagingRow,
+      packaging_material_id: `material-${index}`,
+    })),
+    errors: {
+      finished: "Finished goods unavailable",
+      packaging: "Factory stock unavailable",
+      consignment: "Consignment unavailable",
+    },
+    lookupError: "Product lookup unavailable",
+  };
+
+  const viewerHtml = renderToStaticMarkup(createElement(InventoryScreen, screenProps));
+  const editorHtml = renderToStaticMarkup(createElement(InventoryScreen, {
+    ...screenProps,
+    canTransfer: true,
+  }));
+
+  assert.match(viewerHtml, /aria-pressed="true"[^>]*>Packaging at Factories \(500\+\)/);
+  assert.match(viewerHtml, /Factory stock unavailable/);
+  assert.doesNotMatch(viewerHtml, /Finished Goods \(1\)|SOAP-B1|Finished goods unavailable|Consignment unavailable/);
+  assert.doesNotMatch(viewerHtml, /Product lookup unavailable/);
+  assert.match(editorHtml, /Product lookup unavailable/);
+
+  for (const label of ["Transfer to Distributor", "Assemble Kits", "Stock Adjustment &amp; Audit"]) {
+    assert.ok(!viewerHtml.includes(label), `Viewer should not see "${label}"`);
+    assert.ok(editorHtml.includes(label), `Editor should see "${label}"`);
+  }
+});
+
+test("GRN history keeps Previous available at the cap and explains an offset that was clamped", async () => {
+  const { GrnHistoryPanel } = await vite.ssrLoadModule(
+    "/src/components/buying/grn-history-panel.tsx",
+  ) as { GrnHistoryPanel: typeof GrnHistoryPanelComponent };
+
+  for (const [offset, nextDisabled, showWarning] of [
+    ["4950", false, false],
+    ["5000", true, false],
+    ["5050", true, true],
+  ] as const) {
+    harness.configure({ role: "editor", calls, fixtures });
+    fixtures.listGrns = { data: receipts(51), error: null };
+    const { props } = await buyingPage({
+      searchParams: Promise.resolve({ view: "grns", goffset: offset }),
+    });
+    const html = renderToStaticMarkup(createElement(GrnHistoryPanel, {
+      grns: props.grns,
+      initialSearch: props.initialGrnSearch,
+      initialType: props.initialGrnType,
+      initialOffset: props.initialGrnOffset,
+      hasMore: props.grnHasMore,
+      offsetCapped: props.grnOffsetCapped,
+      atCap: props.grnAtCap,
+      canReceive: true,
+      error: null,
+      onLogGrn() {},
+    }));
+
+    assertButtonDisabled(html, "Previous", false);
+    assertButtonDisabled(html, "Next", nextDisabled);
+    assert.equal(html.includes("Deep paging is limited to 5,000 GRNs"), showWarning, offset);
+  }
+});
+
+function assertButtonDisabled(html: string, label: string, disabled: boolean) {
+  const buttons = Array.from(html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs))
+    .filter(([, , content]) => content.replace(/<[^>]*>/g, "").trim() === label);
+  assert.equal(buttons.length, 1, `Expected one "${label}" button`);
+  assert.equal(/\sdisabled=""/.test(buttons[0][1]), disabled, label);
+}
+
+const mainOffice: StorageLocationRow = {
+  id: "office",
+  name: "Central Office",
+  location_type: "main_office",
+  city: null,
+  address: null,
+  is_active: true,
+  created_at: "2026-01-01",
+  updated_at: null,
+};
+
+const activeProduct: ProductListItem = {
+  id: "soap",
+  sku_code: "SOAP-01",
+  name: "Lavender soap",
+  product_type: "single_product",
+  rupyz_product_id: null,
+  is_sold_separately: true,
+  kit_packing_mode: null,
+  default_mrp: 100,
+  reorder_point: 2,
+  default_manufacturer_id: null,
+  default_manufacturer_name: null,
+  is_active: true,
+  created_at: "2026-01-01",
+  updated_at: "2026-01-01",
+};
+
+test("transfer offers distributor destinations and transferable products before loading batches", async () => {
+  const { TransferDistributorDrawer } = await vite.ssrLoadModule(
+    "/src/components/inventory/transfer-distributor-drawer.tsx",
+  ) as { TransferDistributorDrawer: typeof TransferDistributorDrawerComponent };
+  const html = renderToStaticMarkup(createElement(TransferDistributorDrawer, {
+    open: true,
+    locations: [
+      mainOffice,
+      { ...mainOffice, id: "factory", location_type: "manufacturer", name: "Factory" },
+      { ...mainOffice, id: "depot", location_type: "distributor", name: "North Depot" },
+    ],
+    products: [
+      activeProduct,
+      { ...activeProduct, id: "retired", is_active: false },
+      { ...activeProduct, id: "on-order", product_type: "combo_kit", kit_packing_mode: "pack_on_order" },
+      { ...activeProduct, id: "prepacked", product_type: "combo_kit", kit_packing_mode: "pre_packed" },
+    ],
+    onClose() {},
+    onSaved() {},
+  }));
+
+  assert.match(html, /<input[^>]*readOnly=""[^>]*value="Central Office"/);
+  assert.match(html, /<option value="depot">North Depot<\/option>/);
+  assert.doesNotMatch(html, /<option value="(?:office|factory|retired|on-order)"/);
+  assert.match(html, /<option value="soap"/);
+  assert.match(html, /<option value="prepacked"/);
+  assert.match(html, /<select[^>]*id="[^"]*-batch"[^>]*disabled=""/);
+  assert.match(html, /Choose a product first/);
+});
+
+test("assembly cannot submit before a kit availability preview exists", async () => {
+  const { AssembleKitDrawer } = await vite.ssrLoadModule(
+    "/src/components/inventory/assemble-kit-drawer.tsx",
+  ) as { AssembleKitDrawer: typeof AssembleKitDrawerComponent };
+  const kit = { ...activeProduct, id: "ready-kit", product_type: "combo_kit", kit_packing_mode: "pre_packed" } as const;
+  for (const kits of [[], [kit]]) {
+    const html = renderToStaticMarkup(createElement(AssembleKitDrawer, {
+      open: true,
+      kits,
+      onClose() {},
+      onSaved() {},
+    }));
+    assertButtonDisabled(html, "Assemble kit", true);
+    assert.equal(html.includes("No pre-packed combo kits"), kits.length === 0);
+  }
+});
+
+test("Gate 3 requires inspection confirmation and only offers RTO for Main Office stock", async () => {
+  const { StockAdjustmentDrawer } = await vite.ssrLoadModule(
+    "/src/components/inventory/stock-adjustment-drawer.tsx",
+  ) as { StockAdjustmentDrawer: typeof StockAdjustmentDrawerComponent };
+
+  for (const locations of [
+    [mainOffice],
+    [{ ...mainOffice, id: "depot", location_type: "distributor" as const }],
+  ]) {
+    const html = renderToStaticMarkup(createElement(StockAdjustmentDrawer, {
+      open: true,
+      locations,
+      products: [activeProduct],
+      packagingMaterials: [],
+      onClose() {},
+      onSaved() {},
+    }));
+    assert.match(html, /Inspection notes/);
+    assert.match(html, /I confirm the inspection and reason code are correct/);
+    assert.match(html, /<option value="damaged_scrap"/);
+    for (const reason of ["marketplace_rto_restock", "marketplace_rto_damaged"]) {
+      assert.equal(html.includes(`<option value="${reason}"`), locations[0].id === mainOffice.id);
+    }
+    assertButtonDisabled(html, "Commit adjustment", true);
+  }
 });

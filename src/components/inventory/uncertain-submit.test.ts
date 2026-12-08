@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { beforeEach, test, type TestContext } from "node:test";
 
-import {
-  hasUncertainSubmission,
-  setUncertainSubmission,
-  uncertainStorageKey,
-} from "./uncertain-submit.ts";
+type LockModule = typeof import("./uncertain-submit.ts");
+
+let instance = 0;
+function loadLocks(): Promise<LockModule> {
+  // Each instance starts with an empty in-memory cache and can simulate a reload.
+  return import(`./uncertain-submit.ts?instance=${++instance}`);
+}
+
+let hasUncertainSubmission: LockModule["hasUncertainSubmission"];
+let setUncertainSubmission: LockModule["setUncertainSubmission"];
+let uncertainStorageKey: LockModule["uncertainStorageKey"];
+
+beforeEach(async () => {
+  ({ hasUncertainSubmission, setUncertainSubmission, uncertainStorageKey } = await loadLocks());
+});
 
 function withWindow(t: TestContext, value: object | undefined) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -127,5 +137,43 @@ test("quota errors when recording an in-flight lock fall back to the in-memory l
   // gate for this tab so a reopened drawer still requires reconciliation.
   assert.equal(hasUncertainSubmission(key), true);
   assert.doesNotThrow(() => setUncertainSubmission(key, false));
+  assert.equal(hasUncertainSubmission(key), false);
+});
+
+test("a new module instance restores a persisted lock and observes its removal after posting", async (t) => {
+  const key = uncertainStorageKey(["transfer", "office", "depot", "soap", "batch-1"]);
+  withWindow(t, storageWindow(new Map()));
+
+  setUncertainSubmission(key, true);
+
+  const reopened = await loadLocks();
+  assert.equal(reopened.hasUncertainSubmission(key), true);
+  reopened.setUncertainSubmission(key, false);
+
+  const afterPosting = await loadLocks();
+  assert.equal(afterPosting.hasUncertainSubmission(key), false);
+});
+
+test("a restored lock remains readable if storage fails while checking a different target", (t) => {
+  const key = uncertainStorageKey(["adjustment", "office", "soap"]);
+  const nextTarget = uncertainStorageKey(["adjustment", "office", "other"]);
+  const storage = storageWindow(new Map([[key, "1"]])).sessionStorage;
+  let blocked = false;
+  withWindow(t, {
+    sessionStorage: {
+      ...storage,
+      getItem(target: string) {
+        if (blocked) throw new DOMException("Storage is disabled", "SecurityError");
+        return storage.getItem(target);
+      },
+    },
+  });
+
+  assert.equal(hasUncertainSubmission(key), true);
+  blocked = true;
+  assert.equal(hasUncertainSubmission(nextTarget), false);
+  assert.equal(hasUncertainSubmission(key), true);
+
+  setUncertainSubmission(key, false);
   assert.equal(hasUncertainSubmission(key), false);
 });
