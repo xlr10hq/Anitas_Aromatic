@@ -98,7 +98,7 @@ export function CreateOrderDrawer({
   const [channel, setChannel] = useState<OrderChannel>("in_house");
   const [buyerId, setBuyerId] = useState("");
   const [locationId, setLocationId] = useState("");
-  const [orderDate, setOrderDate] = useState(todayIsoDate());
+  const [orderDate, setOrderDate] = useState(() => todayIsoDate());
   const [externalOrderId, setExternalOrderId] = useState("");
   const [externalShipmentId, setExternalShipmentId] = useState("");
   const [customerName, setCustomerName] = useState("");
@@ -119,9 +119,11 @@ export function CreateOrderDrawer({
 
   const selectedBuyer = buyers.find((buyer) => buyer.id === buyerId) ?? null;
 
-  // The lock key, pricing preview and submitted payload must all use the same
-  // date. A cleared input falls back to today instead of disabling the lock.
-  const effectiveOrderDate = orderDate.trim() || todayIsoDate();
+  // The lock key, pricing preview and submitted payload all read this stored
+  // date. Clearing the input writes today's date back into state so the value
+  // (and the lock key) never becomes empty or changes on a later render.
+  const orderDateValue = orderDate.trim();
+  const hasOrderDate = orderDateValue !== "";
 
   const buyerOptions = useMemo(() => {
     const allowedTypes = buyerTypesForChannel(channel);
@@ -191,8 +193,8 @@ export function CreateOrderDrawer({
   }, [locationId, locationOptions]);
 
   const lockKey =
-    buyerId
-      ? uncertainStorageKey(["order_create", buyerId, effectiveOrderDate])
+    buyerId && hasOrderDate
+      ? uncertainStorageKey(["order_create", buyerId, orderDateValue])
       : null;
 
   useEffect(() => {
@@ -214,6 +216,7 @@ export function CreateOrderDrawer({
 
   const previewReady =
     buyerId !== "" &&
+    hasOrderDate &&
     previewInputs.length === lines.length &&
     lines.length > 0 &&
     previewInputs.every((item) => item.billed_quantity > 0);
@@ -235,7 +238,7 @@ export function CreateOrderDrawer({
     const timer = window.setTimeout(() => {
       previewOrderPricing({
         buyer_id: buyerId,
-        order_date: effectiveOrderDate,
+        order_date: orderDateValue,
         items: previewInputs,
       })
         .then((result) => {
@@ -270,7 +273,7 @@ export function CreateOrderDrawer({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, previewReady, buyerId, effectiveOrderDate, previewInputs]);
+  }, [open, previewReady, buyerId, orderDateValue, previewInputs]);
 
   function updateLine(key: string, patch: Partial<LineDraft>): void {
     setLines((current) =>
@@ -304,11 +307,16 @@ export function CreateOrderDrawer({
       return;
     }
 
+    if (!hasOrderDate) {
+      setError("Choose an order date before creating the order.");
+      return;
+    }
+
     const payload = {
       channel,
       buyer_id: buyerId,
       fulfilled_from_location_id: locationId,
-      order_date: effectiveOrderDate,
+      order_date: orderDateValue,
       external_order_id: externalOrderId,
       external_shipment_id: externalShipmentId,
       customer_name: customerName,
@@ -423,6 +431,7 @@ export function CreateOrderDrawer({
                 pending ||
                 previewLoading ||
                 !preview ||
+                !hasOrderDate ||
                 (uncertain && !reconcile)
               }
             >
@@ -475,13 +484,18 @@ export function CreateOrderDrawer({
                 label="Order date"
                 htmlFor={`${formId}-date`}
                 required
-                hint={`Offers are evaluated against this date. Blank uses today (${effectiveOrderDate}).`}
+                hint="Offers are evaluated against this date."
               >
                 <TextInput
                   id={`${formId}-date`}
                   type="date"
                   value={orderDate}
-                  onChange={(event) => setOrderDate(event.target.value)}
+                  onChange={(event) => {
+                    const nextDate = event.target.value;
+                    // Store the concrete fallback immediately so clearing the
+                    // input can never produce an empty lock key.
+                    setOrderDate(nextDate || todayIsoDate());
+                  }}
                   className="tnum"
                 />
               </FormField>
