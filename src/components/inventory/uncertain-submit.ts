@@ -8,29 +8,26 @@
  * it.
  *
  * `sessionStorage` is the cross-reload source of truth, but restricted storage
- * (private mode, blocked cookies) can throw on read or write. Every operation is
- * mirrored into a module-level Map so closing/reopening a drawer in the same
- * tab still preserves the lock when storage is unavailable.
+ * (private mode, blocked cookies, quota exhaustion) can throw on read or write.
+ * Every marker is mirrored into a module-level Map so closing/reopening a drawer
+ * in the same tab still preserves the lock when a write fails, while reads keep
+ * consulting `sessionStorage` for markers written before the current load.
+ * `clearedKeys` prevents a failed `removeItem` from resurrecting a stale marker.
  */
 const PREFIX = "uncertain";
 
 const memoryLocks = new Map<string, true>();
+const clearedKeys = new Set<string>();
 
-/** Flips once any storage access throws; reads then trust the Map only. */
-let storageUnavailable = false;
-
-type StoredLock = "present" | "absent" | "unavailable";
-
-function readStoredLock(key: string): StoredLock {
+function readStoredLock(key: string): boolean {
   if (typeof window === "undefined") {
-    return "unavailable";
+    return false;
   }
 
   try {
-    return window.sessionStorage.getItem(key) === "1" ? "present" : "absent";
+    return window.sessionStorage.getItem(key) === "1";
   } catch {
-    storageUnavailable = true;
-    return "unavailable";
+    return false;
   }
 }
 
@@ -45,20 +42,18 @@ export function hasUncertainSubmission(key: string | null): boolean {
     return false;
   }
 
-  // The Map is authoritative within this tab: it survives storage failures and
-  // is only ever cleared through setUncertainSubmission(). sessionStorage adds
-  // persistence across reloads.
+  if (clearedKeys.has(key)) {
+    return false;
+  }
+
   if (memoryLocks.has(key)) {
     return true;
   }
 
-  if (storageUnavailable) {
-    return false;
-  }
-
-  const stored = readStoredLock(key);
-
-  if (stored === "present") {
+  // A marker may still exist from before a page reload or from a write that
+  // succeeded earlier. A failed write for some other target must never stop
+  // these reads.
+  if (readStoredLock(key)) {
     memoryLocks.set(key, true);
     return true;
   }
@@ -73,8 +68,10 @@ export function setUncertainSubmission(key: string | null, uncertain: boolean): 
 
   if (uncertain) {
     memoryLocks.set(key, true);
+    clearedKeys.delete(key);
   } else {
     memoryLocks.delete(key);
+    clearedKeys.add(key);
   }
 
   if (typeof window === "undefined") {
@@ -88,7 +85,7 @@ export function setUncertainSubmission(key: string | null, uncertain: boolean): 
       window.sessionStorage.removeItem(key);
     }
   } catch {
-    // Restricted storage: the module-level Map keeps the lock for this tab.
-    storageUnavailable = true;
+    // Restricted storage: the Map/clearedKeys mirror keeps this key correct
+    // for the rest of the tab without affecting any other marker.
   }
 }

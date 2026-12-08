@@ -129,3 +129,37 @@ test("quota errors when recording an in-flight lock fall back to the in-memory l
   assert.doesNotThrow(() => setUncertainSubmission(key, false));
   assert.equal(hasUncertainSubmission(key), false);
 });
+
+test("a failed write never hides pre-existing markers for another target", (t) => {
+  const entries = new Map<string, string>();
+  const keyA = uncertainStorageKey(["transfer", "po-88-a"]);
+  const keyB = uncertainStorageKey(["grn", "po-88-b"]);
+  entries.set(keyB, "1");
+
+  withWindow(t, {
+    sessionStorage: {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem() {
+        throw new DOMException("No space left", "QuotaExceededError");
+      },
+      removeItem() {
+        throw new DOMException("Storage is read-only", "SecurityError");
+      },
+    },
+  });
+
+  assert.equal(hasUncertainSubmission(keyA), false);
+  assert.doesNotThrow(() => setUncertainSubmission(keyA, true));
+  assert.equal(hasUncertainSubmission(keyA), true);
+
+  // B was recorded before this load (in-memory cache empty); the failed write
+  // for A must not disable the fallback read and skip B's reconciliation.
+  assert.equal(hasUncertainSubmission(keyB), true);
+
+  // A failed removeItem must not let B's stale storage marker come back.
+  assert.doesNotThrow(() => setUncertainSubmission(keyB, false));
+  assert.equal(hasUncertainSubmission(keyB), false);
+
+  // Clearing B leaves A's in-memory marker and its lock intact.
+  assert.equal(hasUncertainSubmission(keyA), true);
+});
