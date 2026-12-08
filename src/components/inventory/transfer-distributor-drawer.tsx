@@ -249,6 +249,7 @@ export function TransferDistributorDrawer({
       return;
     }
 
+    const wasUncertain = uncertain;
     setUncertainSubmission(lockKey, true);
     setPending(true);
 
@@ -263,7 +264,11 @@ export function TransferDistributorDrawer({
       });
 
       if (result.error || !result.data) {
-        setUncertainSubmission(lockKey, false);
+        // A failed replacement must keep the earlier unresolved lock; only a
+        // definitive rejection of a first attempt clears its in-flight marker.
+        if (!wasUncertain) {
+          setUncertainSubmission(lockKey, false);
+        }
         setError(formatMasterError(result.error, "Could not transfer this batch."));
         return;
       }
@@ -296,11 +301,13 @@ export function TransferDistributorDrawer({
 
   function dismissUncertain(): void {
     // The operator verified the original request actually committed; drop the
-    // local gate without sending a duplicate write.
+    // local gate and close the form so the same movement cannot be submitted
+    // again from the values still on screen.
     setUncertainSubmission(lockKey, false);
     setUncertain(false);
     setReconcile(false);
     setError(null);
+    onClose();
   }
 
   return (

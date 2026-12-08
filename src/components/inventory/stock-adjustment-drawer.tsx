@@ -428,6 +428,7 @@ export function StockAdjustmentDrawer({
       return;
     }
 
+    const wasUncertain = uncertain;
     setUncertainSubmission(lockKey, true);
     setPending(true);
 
@@ -435,7 +436,11 @@ export function StockAdjustmentDrawer({
       const result = await adjustStockManually(parsed.data);
 
       if (result.error || !result.data) {
-        setUncertainSubmission(lockKey, false);
+        // A failed replacement must keep the earlier unresolved lock; only a
+        // definitive rejection of a first attempt clears its in-flight marker.
+        if (!wasUncertain) {
+          setUncertainSubmission(lockKey, false);
+        }
         setError(formatMasterError(result.error, "Could not record the stock adjustment."));
         return;
       }
@@ -472,11 +477,13 @@ export function StockAdjustmentDrawer({
 
   function dismissUncertain(): void {
     // The operator verified the original adjustment actually committed in the
-    // audit ledger; drop the local gate without recording a duplicate.
+    // audit ledger; drop the local gate and close the form so the same
+    // correction cannot be recorded again from the values still on screen.
     setUncertainSubmission(lockKey, false);
     setUncertain(false);
     setReconcile(false);
     setError(null);
+    onClose();
   }
 
   return (

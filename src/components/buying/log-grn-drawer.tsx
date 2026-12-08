@@ -518,16 +518,20 @@ export function LogGrnDrawer({
       return;
     }
 
+    const wasUncertain = uncertainCommit;
     writeUncertainCommit(selectedPoId, true);
     setPending(true);
 
     try {
       const result = await submitGrn(parsed.data);
+      const failed = Boolean(result.error || !result.data);
 
-      // A returned ActionResult is a definitive server outcome (the RPC either
-      // committed or rolled back), so the in-flight marker can be cleared even
-      // if the drawer has unmounted. Transport throws keep it (catch below).
-      writeUncertainCommit(selectedPoId, false);
+      // A clean success always clears the lock. A definitive rejection clears
+      // only a first attempt's in-flight marker; a failed replacement must keep
+      // the earlier recovery obligation. Transport throws keep it (catch).
+      if (!failed || !wasUncertain) {
+        writeUncertainCommit(selectedPoId, false);
+      }
 
       if (!mountedRef.current) {
         return;
@@ -568,11 +572,13 @@ export function LogGrnDrawer({
 
   function dismissUncertainCommit(): void {
     // The operator verified the original receipt committed in GRN History;
-    // drop the local gate without posting a duplicate GRN.
+    // drop the local gate and close the form so the same receipt cannot be
+    // posted again from the values still on screen.
     writeUncertainCommit(selectedPoId, false);
     setUncertainCommit(false);
     setReconcileConfirmed(false);
     setError(null);
+    onClose();
   }
 
   const hasShortage = preview?.has_shortage ?? false;
