@@ -22,7 +22,7 @@ import type {
   ImportableOrderChannel,
 } from "./types";
 
-/** House D2C buyer accounts provisioned by migration 0015. */
+/** House D2C buyer accounts provisioned by migration 0015 and bound by 0017. */
 const HOUSE_D2C_BUYERS: Array<{
   channel: ImportableOrderChannel;
   company_name: string;
@@ -34,10 +34,18 @@ const HOUSE_D2C_BUYERS: Array<{
 
 const MARKETPLACE_CHANNELS: readonly ImportableOrderChannel[] = ["shopify", "amazon", "flipkart"];
 
+/**
+ * Supabase rejects GET request URLs longer than 16 KB. Duplicate lookups are
+ * split so the encoded `or=(...)` body always stays well under that cap, even
+ * for 200-character external order ids.
+ */
+const MAX_ENCODED_OR_CLAUSE_LENGTH = 6000;
+
 type BuyerRow = {
   id: string;
   company_name: string;
   buyer_type: BuyerType;
+  house_channel: OrderChannel | null;
   payment_terms: string | null;
   is_active: boolean;
 };
@@ -116,14 +124,53 @@ function exactIlikeTerm(column: string, value: string): string {
   return `${column}.ilike."${escaped}"`;
 }
 
+/**
+ * Groups exact-match clauses into `or=(...)` bodies whose **URL-encoded** length
+ * stays under `MAX_ENCODED_OR_CLAUSE_LENGTH`. Splitting on whole clauses (never
+ * on raw characters) keeps long 200-character external order ids safe.
+ */
+function buildExactOrClauseGroups(
+  column: string,
+  values: readonly string[],
+): string[] {
+  const groups: string[] = [];
+  let current: string[] = [];
+
+  for (const value of values) {
+    const term = exactIlikeTerm(column, value);
+
+    if (current.length === 0) {
+      current.push(term);
+      continue;
+    }
+
+    const candidate = `${current.join(",")},${term}`;
+
+    if (encodeURIComponent(candidate).length > MAX_ENCODED_OR_CLAUSE_LENGTH) {
+      groups.push(current.join(","));
+      current = [term];
+      continue;
+    }
+
+    current.push(term);
+  }
+
+  if (current.length > 0) {
+    groups.push(current.join(","));
+  }
+
+  return groups;
+}
+
 async function loadHouseBuyers(
   supabase: OrdersClient,
 ): Promise<{ data: Map<string, BuyerRow>; error: unknown }> {
   const result = await fetchAllPages<BuyerRow>(() =>
     supabase
       .from("buyers")
-      .select("id,company_name,buyer_type,payment_terms,is_active")
+      .select("id,company_name,buyer_type,house_channel,payment_terms,is_active")
       .eq("buyer_type", "d2c")
+      .not("house_channel", "is", null)
       .order("id", { ascending: true }),
   );
 
@@ -131,13 +178,17 @@ async function loadHouseBuyers(
     return { data: new Map(), error: result.error };
   }
 
-  const byName = new Map<string, BuyerRow>();
+  // house_channel is unique (partial unique index) — never index by the
+  // non-unique company_name.
+  const byChannel = new Map<string, BuyerRow>();
 
   for (const buyer of result.data) {
-    byName.set(normalizeKey(buyer.company_name), buyer);
+    if (buyer.house_channel) {
+      byChannel.set(buyer.house_channel, buyer);
+    }
   }
 
-  return { data: byName, error: null };
+  return { data: byChannel, error: null };
 }
 
 async function loadRupyzBuyers(
@@ -146,7 +197,7 @@ async function loadRupyzBuyers(
   const result = await fetchAllPages<RupyzBuyerRow>(() =>
     supabase
       .from("buyers")
-      .select("id,company_name,buyer_type,payment_terms,is_active,rupyz_customer_id")
+      .select("id,company_name,buyer_type,house_channel,payment_terms,is_active,rupyz_customer_id")
       .order("id", { ascending: true }),
   );
 
@@ -173,15 +224,24 @@ async function loadChannelMappings(
   return { data: result.data, error: result.error };
 }
 
+type FallbackProducts = {
+  /** Exact-case, trimmed `products.sku_code` keys. */
+  byExactSku: Map<string, ProductRow>;
+  /** Exact-case, trimmed `products.rupyz_product_id` keys (rupyz only). */
+  byExactRupyzId: Map<string, ProductRow>;
+};
+
 async function loadFallbackProducts(
   supabase: OrdersClient,
   channel: ImportableOrderChannel,
   rawSkuValues: string[],
-): Promise<{ data: Map<string, ProductRow>; error: unknown }> {
-  const byKey = new Map<string, ProductRow>();
+): Promise<{ data: FallbackProducts; error: unknown }> {
+  const byExactSku = new Map<string, ProductRow>();
+  const byExactRupyzId = new Map<string, ProductRow>();
+  const data: FallbackProducts = { byExactSku, byExactRupyzId };
 
   if (rawSkuValues.length === 0) {
-    return { data: byKey, error: null };
+    return { data, error: null };
   }
 
   for (const chunk of chunkArray(rawSkuValues)) {
@@ -196,11 +256,12 @@ async function loadFallbackProducts(
     );
 
     if (skuResult.error) {
-      return { data: byKey, error: skuResult.error };
+      return { data, error: skuResult.error };
     }
 
     for (const product of skuResult.data) {
-      byKey.set(normalizeKey(product.sku_code), product);
+      // Exact case only: `Tea-1` and `TEA-1` are distinct SKUs.
+      byExactSku.set(cleanText(product.sku_code), product);
     }
 
     if (channel === "rupyz") {
@@ -215,18 +276,18 @@ async function loadFallbackProducts(
       );
 
       if (rupyzResult.error) {
-        return { data: byKey, error: rupyzResult.error };
+        return { data, error: rupyzResult.error };
       }
 
       for (const product of rupyzResult.data) {
         if (product.rupyz_product_id) {
-          byKey.set(normalizeKey(product.rupyz_product_id), product);
+          byExactRupyzId.set(cleanText(product.rupyz_product_id), product);
         }
       }
     }
   }
 
-  return { data: byKey, error: null };
+  return { data, error: null };
 }
 
 export async function listHouseD2cBuyers(): Promise<ActionResult<HouseD2cBuyer[]>> {
@@ -246,7 +307,7 @@ export async function listHouseD2cBuyers(): Promise<ActionResult<HouseD2cBuyer[]
 
   return {
     data: HOUSE_D2C_BUYERS.map((entry) => {
-      const buyer = houseBuyers.data.get(normalizeKey(entry.company_name));
+      const buyer = houseBuyers.data.get(entry.channel);
 
       return {
         channel: entry.channel,
@@ -378,16 +439,25 @@ export async function importChannelOrdersBatch(
     }
   }
 
-  const houseBuyersByName = houseBuyerResult.data;
+  const houseBuyersByChannel = houseBuyerResult.data;
   const rupyzBuyerById = new Map<string, RupyzBuyerRow>();
-  const rupyzBuyerByName = new Map<string, RupyzBuyerRow>();
+  const rupyzBuyerByName = new Map<string, RupyzBuyerRow[]>();
 
   for (const buyer of rupyzBuyerResult.data.values()) {
     if (buyer.rupyz_customer_id) {
       rupyzBuyerById.set(normalizeKey(buyer.rupyz_customer_id), buyer);
     }
 
-    rupyzBuyerByName.set(normalizeKey(buyer.company_name), buyer);
+    if (buyer.is_active) {
+      const nameKey = normalizeKey(buyer.company_name);
+      const existing = rupyzBuyerByName.get(nameKey);
+
+      if (existing) {
+        existing.push(buyer);
+      } else {
+        rupyzBuyerByName.set(nameKey, [buyer]);
+      }
+    }
   }
 
   const evaluations: GroupEvaluation[] = [];
@@ -418,30 +488,42 @@ export async function importChannelOrdersBatch(
       }
 
       if (!buyer) {
-        for (const row of group.rows) {
-          if (row.buyer_name) {
-            buyer = rupyzBuyerByName.get(normalizeKey(row.buyer_name));
+        let ambiguousName: string | null = null;
 
-            if (buyer) {
-              break;
-            }
+        for (const row of group.rows) {
+          if (!row.buyer_name) {
+            continue;
           }
+
+          const matches = rupyzBuyerByName.get(normalizeKey(row.buyer_name)) ?? [];
+
+          if (matches.length === 1) {
+            buyer = matches[0];
+            break;
+          }
+
+          if (matches.length > 1 && ambiguousName === null) {
+            ambiguousName = cleanText(row.buyer_name);
+          }
+        }
+
+        if (!buyer && ambiguousName) {
+          evaluation.buyerError =
+            `Multiple active buyers match "${ambiguousName}"; supply a Rupyz customer ID`;
         }
       }
 
       if (!buyer) {
-        evaluation.buyerError = "Could not resolve a Rupyz buyer for this order.";
+        if (!evaluation.buyerError) {
+          evaluation.buyerError = "Could not resolve a Rupyz buyer for this order.";
+        }
       } else if (!buyer.is_active) {
         evaluation.buyerError = `Buyer ${buyer.company_name} is inactive.`;
       } else {
         evaluation.buyerId = buyer.id;
       }
     } else {
-      const houseBuyer = houseBuyersByName.get(
-        normalizeKey(
-          HOUSE_D2C_BUYERS.find((entry) => entry.channel === channel)?.company_name ?? "",
-        ),
-      );
+      const houseBuyer = houseBuyersByChannel.get(channel);
 
       if (!houseBuyer) {
         evaluation.buyerError = "The house D2C buyer for this channel is missing.";
@@ -455,13 +537,18 @@ export async function importChannelOrdersBatch(
     for (const row of group.rows) {
       const skuKey = normalizeKey(row.external_sku);
       const listingKey = normalizeKey(row.external_listing_id);
+      const exactSkuKey = cleanText(row.external_sku);
 
       const mapping =
         (skuKey ? mappingsBySku.get(skuKey) : undefined)
         ?? (listingKey ? mappingsByListing.get(listingKey) : undefined);
 
+      // Exact-case fallback: sku_code first, then rupyz_product_id (rupyz only).
       const product =
-        skuKey ? fallbackResult.data.get(skuKey) : undefined;
+        (exactSkuKey ? fallbackResult.data.byExactSku.get(exactSkuKey) : undefined)
+        ?? (channel === "rupyz" && exactSkuKey
+          ? fallbackResult.data.byExactRupyzId.get(exactSkuKey)
+          : undefined);
 
       if (!mapping && !product) {
         evaluation.unmappedSkus.push({
@@ -502,17 +589,18 @@ export async function importChannelOrdersBatch(
     evaluations.push(evaluation);
   }
 
-  // Duplicate detection on (channel, external_order_id), in 100-id chunks.
+  // Duplicate detection on (channel, external_order_id). Clauses are grouped so
+  // the encoded `or=(...)` body always stays under the URL cap.
   const displayIds = Array.from(new Set(evaluations.map((evaluation) => evaluation.externalOrderId)));
   const existingByNormalized = new Map<string, ExistingOrderRow>();
 
-  for (const chunk of chunkArray(displayIds)) {
+  for (const orClause of buildExactOrClauseGroups("external_order_id", displayIds)) {
     const result = await fetchAllPages<ExistingOrderRow>(() =>
       supabase
         .from("orders")
         .select("id,order_number,external_order_id")
         .eq("channel", channel)
-        .or(chunk.map((id) => exactIlikeTerm("external_order_id", id)).join(","))
+        .or(orClause)
         .order("id", { ascending: true }),
     );
 
