@@ -39,6 +39,8 @@ const SUPPLIERS_FALLBACK = "Could not load manufacturers for the PO drawer.";
 const PRODUCTS_FALLBACK = "Could not load products for the PO drawer.";
 const PACKAGING_FALLBACK = "Could not load packaging materials for the PO drawer.";
 const LOCATIONS_FALLBACK = "Could not load delivery locations for the PO drawer.";
+/** Deep paging guard; the UI tells operators to narrow filters past this. */
+const MAX_GRN_HISTORY_OFFSET = 5000;
 
 interface BuyingPageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -58,8 +60,11 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
   const grnTypeParsed = poTypeSchema.safeParse(firstValue(params.gtype));
   const grnType = grnTypeParsed.success ? grnTypeParsed.data : undefined;
   const rawGrnOffset = Number(firstValue(params.goffset));
-  const grnOffset =
+  const requestedGrnOffset =
     Number.isInteger(rawGrnOffset) && rawGrnOffset >= 0 ? rawGrnOffset : 0;
+  const grnOffsetCapped = requestedGrnOffset > MAX_GRN_HISTORY_OFFSET;
+  const grnOffset = Math.min(requestedGrnOffset, MAX_GRN_HISTORY_OFFSET);
+  const grnAtCap = grnOffset >= MAX_GRN_HISTORY_OFFSET;
   const rawView = firstValue(params.view);
   const view =
     rawView === "orders" || rawView === "grns" || rawView === "reorder"
@@ -102,7 +107,8 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
       : { data: [], error: null };
 
   const grnRows = (grnsResult.data ?? []).slice(0, GRN_PAGE_SIZE);
-  const grnHasMore = (grnsResult.data?.length ?? 0) > GRN_PAGE_SIZE;
+  const grnHasMore =
+    !grnAtCap && (grnsResult.data?.length ?? 0) > GRN_PAGE_SIZE;
 
   const [suppliersResult, productsResult, packagingResult, locationsResult] =
     await Promise.all([
@@ -161,6 +167,8 @@ export default async function BuyingPage({ searchParams }: BuyingPageProps) {
       initialGrnType={grnType ?? ""}
       initialGrnOffset={grnOffset}
       grnHasMore={grnHasMore}
+      grnOffsetCapped={grnOffsetCapped}
+      grnAtCap={grnAtCap}
       initialView={view}
     />
   );

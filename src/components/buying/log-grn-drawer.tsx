@@ -17,6 +17,11 @@ import { SlideOverDrawer } from "@/components/ui/slide-over-drawer";
 import { StatusPill } from "@/components/ui/status-pill";
 import { cx } from "@/lib/cx";
 import { formatMasterError } from "@/lib/format-master-error";
+import {
+  hasUncertainSubmission,
+  setUncertainSubmission,
+  uncertainStorageKey,
+} from "@/components/inventory/uncertain-submit";
 import { formatInr } from "@/lib/masters";
 import {
   PO_STATUS_LABELS,
@@ -81,6 +86,22 @@ function nextKey(): string {
 function todayIso(): string {
   const now = new Date();
   return `${now.getFullYear()}-${`${now.getMonth() + 1}`.padStart(2, "0")}-${`${now.getDate()}`.padStart(2, "0")}`;
+}
+
+/**
+ * An ambiguous transport failure may have committed the GRN, so the
+ * reconciliation gate survives closing/reopening the drawer in this tab.
+ */
+function grnUncertainKey(poId: string): string {
+  return uncertainStorageKey(["grn", poId]);
+}
+
+function readUncertainCommit(poId: string): boolean {
+  return hasUncertainSubmission(grnUncertainKey(poId));
+}
+
+function writeUncertainCommit(poId: string, uncertain: boolean): void {
+  setUncertainSubmission(grnUncertainKey(poId), uncertain);
 }
 
 function numeric(value: string): number {
@@ -180,13 +201,14 @@ export function LogGrnDrawer({
     setFieldErrors({});
     setLineErrors({});
     setGate2(false);
-    setUncertainCommit(false);
     setReconcileConfirmed(false);
     setProductLookupError(null);
     setReceivedDate(todayIso());
     setInvoiceNumber("");
     setNotes("");
-    setSelectedPoId(initialPoId ?? "");
+    const nextPoId = initialPoId ?? "";
+    setSelectedPoId(nextPoId);
+    setUncertainCommit(readUncertainCommit(nextPoId));
   }, [open, initialPoId]);
 
   useEffect(() => {
@@ -496,10 +518,20 @@ export function LogGrnDrawer({
       return;
     }
 
+    const wasUncertain = uncertainCommit;
+    writeUncertainCommit(selectedPoId, true);
     setPending(true);
 
     try {
       const result = await submitGrn(parsed.data);
+      const failed = Boolean(result.error || !result.data);
+
+      // A clean success always clears the lock. A definitive rejection clears
+      // only a first attempt's in-flight marker; a failed replacement must keep
+      // the earlier recovery obligation. Transport throws keep it (catch).
+      if (!failed || !wasUncertain) {
+        writeUncertainCommit(selectedPoId, false);
+      }
 
       if (!mountedRef.current) {
         return;
@@ -523,6 +555,7 @@ export function LogGrnDrawer({
       }
 
       const detail = formatMasterError(cause, "");
+      writeUncertainCommit(selectedPoId, true);
       setUncertainCommit(true);
       setReconcileConfirmed(false);
       setError(
@@ -535,6 +568,17 @@ export function LogGrnDrawer({
         setPending(false);
       }
     }
+  }
+
+  function dismissUncertainCommit(): void {
+    // The operator verified the original receipt committed in GRN History;
+    // drop the local gate and close the form so the same receipt cannot be
+    // posted again from the values still on screen.
+    writeUncertainCommit(selectedPoId, false);
+    setUncertainCommit(false);
+    setReconcileConfirmed(false);
+    setError(null);
+    onClose();
   }
 
   const hasShortage = preview?.has_shortage ?? false;
@@ -661,10 +705,11 @@ export function LogGrnDrawer({
                   id={`${formId}-po`}
                   value={selectedPoId}
                   onChange={(event) => {
-                    setSelectedPoId(event.target.value);
+                    const nextPoId = event.target.value;
+                    setSelectedPoId(nextPoId);
                     setSubmitted(null);
                     setGate2(false);
-                    setUncertainCommit(false);
+                    setUncertainCommit(readUncertainCommit(nextPoId));
                     setReconcileConfirmed(false);
                     setPreview(null);
                   }}
@@ -1153,13 +1198,29 @@ export function LogGrnDrawer({
                     label="I verified this delivery is not already in GRN History"
                     description="Required before a retry after an ambiguous network failure."
                     checked={reconcileConfirmed}
-                    onCheckedChange={setReconcileConfirmed}
+                    onCheckedChange={(checked) => {
+                      // Acknowledging only unlocks this form session; the lock
+                      // is cleared by the replacement submission's response.
+                      setReconcileConfirmed(checked);
+                    }}
                   />
                   {fieldErrors.reconcile ? (
                     <p className="text-[11px] leading-5 text-status-critical">
                       {fieldErrors.reconcile}
                     </p>
                   ) : null}
+                  <p className="text-[11px] leading-5 text-muted">
+                    Already verified the original GRN posted in GRN History? Dismiss the warning
+                    without posting a duplicate receipt.
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    fullWidth
+                    onClick={dismissUncertainCommit}
+                  >
+                    Confirmed already posted — dismiss lock
+                  </Button>
                 </div>
               ) : null}
 

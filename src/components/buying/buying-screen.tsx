@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ClipboardListIcon } from "@solar-icons/react/bold-duotone";
 import {
@@ -102,6 +102,8 @@ export interface BuyingScreenProps {
   initialGrnType: PoType | "";
   initialGrnOffset: number;
   grnHasMore: boolean;
+  grnOffsetCapped: boolean;
+  grnAtCap: boolean;
   initialView: BuyingView;
 }
 
@@ -122,6 +124,8 @@ export function BuyingScreen({
   initialGrnType,
   initialGrnOffset,
   grnHasMore,
+  grnOffsetCapped,
+  grnAtCap,
   initialView,
 }: BuyingScreenProps) {
   const router = useRouter();
@@ -136,6 +140,10 @@ export function BuyingScreen({
   const [grnDrawer, setGrnDrawer] = useState<{ poId: string | null } | null>(null);
   const [poSearch, setPoSearch] = useState(initialPoSearch);
   const [poStatus, setPoStatus] = useState<PoStatus | "">(initialPoStatus);
+
+  // Track what this client last pushed so server echoes never clobber typing.
+  const lastPushedPoSearchRef = useRef(initialPoSearch);
+  const lastPushedPoStatusRef = useRef<PoStatus | "">(initialPoStatus);
 
   useEffect(() => setView(initialView), [initialView]);
 
@@ -162,10 +170,20 @@ export function BuyingScreen({
   useEffect(() => setQueue(reorderQueue), [reorderQueue]);
   useEffect(() => setOrders(purchaseOrders), [purchaseOrders]);
 
-  // Browser back/forward (or another navigation) updates the server filters.
+  // Browser back/forward (or an external navigation) updates the server
+  // filters. A server echo of our own pushed query must not reset active typing.
   useEffect(() => {
+    if (
+      initialPoSearch === lastPushedPoSearchRef.current &&
+      initialPoStatus === lastPushedPoStatusRef.current
+    ) {
+      return;
+    }
+
     setPoSearch(initialPoSearch);
     setPoStatus(initialPoStatus);
+    lastPushedPoSearchRef.current = initialPoSearch;
+    lastPushedPoStatusRef.current = initialPoStatus;
   }, [initialPoSearch, initialPoStatus]);
 
   // Debounced URL sync: search and status filter the backend list. Only the PO
@@ -182,15 +200,18 @@ export function BuyingScreen({
       const params = new URLSearchParams(window.location.search);
       params.delete("q");
       params.delete("status");
+      const nextSearch = poSearch.trim();
 
-      if (poSearch.trim()) {
-        params.set("q", poSearch.trim());
+      if (nextSearch) {
+        params.set("q", nextSearch);
       }
 
       if (poStatus) {
         params.set("status", poStatus);
       }
 
+      lastPushedPoSearchRef.current = nextSearch;
+      lastPushedPoStatusRef.current = poStatus;
       const query = params.toString();
       router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
     }, 350);
@@ -726,6 +747,8 @@ export function BuyingScreen({
           initialType={initialGrnType}
           initialOffset={initialGrnOffset}
           hasMore={grnHasMore}
+          offsetCapped={grnOffsetCapped}
+          atCap={grnAtCap}
           canReceive={canRead}
           error={error}
           onLogGrn={() => setGrnDrawer({ poId: null })}
