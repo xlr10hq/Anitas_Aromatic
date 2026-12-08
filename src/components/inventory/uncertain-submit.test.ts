@@ -95,7 +95,7 @@ test("the storage helpers are safe during server rendering", (t) => {
   assert.doesNotThrow(() => setUncertainSubmission(key, false));
 });
 
-test("denied session storage access does not turn reconciliation into a crash", (t) => {
+test("denied session storage access still keeps the lock in memory", (t) => {
   withWindow(t, {
     get sessionStorage() {
       throw new DOMException("Storage is disabled", "SecurityError");
@@ -105,10 +105,12 @@ test("denied session storage access does not turn reconciliation into a crash", 
 
   assert.equal(hasUncertainSubmission(key), false);
   assert.doesNotThrow(() => setUncertainSubmission(key, true));
+  assert.equal(hasUncertainSubmission(key), true);
   assert.doesNotThrow(() => setUncertainSubmission(key, false));
+  assert.equal(hasUncertainSubmission(key), false);
 });
 
-test("quota errors when recording an in-flight lock do not abort submission", (t) => {
+test("quota errors when recording an in-flight lock fall back to the in-memory lock", (t) => {
   const key = uncertainStorageKey(["grn", "po-42"]);
   const storage = storageWindow(new Map()).sessionStorage;
   withWindow(t, {
@@ -121,5 +123,9 @@ test("quota errors when recording an in-flight lock do not abort submission", (t
   });
 
   assert.doesNotThrow(() => setUncertainSubmission(key, true));
+  // sessionStorage could not persist it, but the module-level Map keeps the
+  // gate for this tab so a reopened drawer still requires reconciliation.
+  assert.equal(hasUncertainSubmission(key), true);
+  assert.doesNotThrow(() => setUncertainSubmission(key, false));
   assert.equal(hasUncertainSubmission(key), false);
 });
