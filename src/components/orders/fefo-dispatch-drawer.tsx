@@ -296,6 +296,7 @@ export function FefoDispatchDrawer({
         </div>
       ) : (
         <form id={formId} onSubmit={handleSubmit} className="space-y-5" noValidate>
+          <fieldset disabled={pending} className="m-0 min-w-0 space-y-5 border-0 p-0">
           {error ? (
             <InlineNotice tone="critical" title="Could not dispatch the order">
               {error}
@@ -516,6 +517,7 @@ export function FefoDispatchDrawer({
                 id={`${formId}-reconcile`}
                 label="I verified this order is not already dispatched"
                 checked={reconcile}
+                disabled={pending}
                 onCheckedChange={(checked) => {
                   // Acknowledging only unlocks this form session; the lock is
                   // cleared by the replacement submission's response.
@@ -525,11 +527,18 @@ export function FefoDispatchDrawer({
               <p className="text-[11px] leading-5 text-muted">
                 Already dispatched? Dismiss the warning without deducting stock again.
               </p>
-              <Button variant="secondary" size="sm" fullWidth onClick={dismissUncertain}>
+              <Button
+                variant="secondary"
+                size="sm"
+                fullWidth
+                onClick={dismissUncertain}
+                disabled={pending}
+              >
                 Confirmed already posted — dismiss lock
               </Button>
             </div>
           ) : null}
+          </fieldset>
         </form>
       )}
     </SlideOverDrawer>

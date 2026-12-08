@@ -56,6 +56,7 @@ interface LineDraft {
   productId: string;
   billedQuantity: string;
   appliedOfferId: string;
+  appliedOfferTitle: string;
 }
 
 function emptyLine(): LineDraft {
@@ -64,6 +65,7 @@ function emptyLine(): LineDraft {
     productId: "",
     billedQuantity: "1",
     appliedOfferId: "",
+    appliedOfferTitle: "",
   };
 }
 
@@ -116,6 +118,10 @@ export function CreateOrderDrawer({
   const [reconcile, setReconcile] = useState(false);
 
   const selectedBuyer = buyers.find((buyer) => buyer.id === buyerId) ?? null;
+
+  // The lock key, pricing preview and submitted payload must all use the same
+  // date. A cleared input falls back to today instead of disabling the lock.
+  const effectiveOrderDate = orderDate.trim() || todayIsoDate();
 
   const buyerOptions = useMemo(() => {
     const allowedTypes = buyerTypesForChannel(channel);
@@ -185,8 +191,8 @@ export function CreateOrderDrawer({
   }, [locationId, locationOptions]);
 
   const lockKey =
-    buyerId && orderDate
-      ? uncertainStorageKey(["order_create", buyerId, orderDate])
+    buyerId
+      ? uncertainStorageKey(["order_create", buyerId, effectiveOrderDate])
       : null;
 
   useEffect(() => {
@@ -229,7 +235,7 @@ export function CreateOrderDrawer({
     const timer = window.setTimeout(() => {
       previewOrderPricing({
         buyer_id: buyerId,
-        order_date: orderDate || undefined,
+        order_date: effectiveOrderDate,
         items: previewInputs,
       })
         .then((result) => {
@@ -264,7 +270,7 @@ export function CreateOrderDrawer({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, previewReady, buyerId, orderDate, previewInputs]);
+  }, [open, previewReady, buyerId, effectiveOrderDate, previewInputs]);
 
   function updateLine(key: string, patch: Partial<LineDraft>): void {
     setLines((current) =>
@@ -302,7 +308,7 @@ export function CreateOrderDrawer({
       channel,
       buyer_id: buyerId,
       fulfilled_from_location_id: locationId,
-      order_date: orderDate || undefined,
+      order_date: effectiveOrderDate,
       external_order_id: externalOrderId,
       external_shipment_id: externalShipmentId,
       customer_name: customerName,
@@ -318,6 +324,7 @@ export function CreateOrderDrawer({
           free_quantity: priced?.free_quantity,
           unit_mrp: priced?.unit_mrp,
           applied_offer_id: priced?.applied_offer_id ?? null,
+          extra_discount_pct: priced?.extra_discount_pct,
           final_discount_pct: priced?.final_discount_pct,
         };
       }),
@@ -330,7 +337,6 @@ export function CreateOrderDrawer({
       return;
     }
 
-    const wasUncertain = uncertain;
     setUncertainSubmission(lockKey, true);
     setPending(true);
 
@@ -338,12 +344,16 @@ export function CreateOrderDrawer({
       const result = await createOrder(parsed.data);
 
       if (result.error || !result.data) {
-        // A failed replacement keeps the earlier unresolved lock; only a
-        // first attempt's in-flight marker is cleared on rejection.
-        if (!wasUncertain) {
-          setUncertainSubmission(lockKey, false);
-        }
-        setError(formatMasterError(result.error, "Could not create the order."));
+        // A returned error is not proof that nothing committed: the RPC may
+        // have succeeded before the response was lost. Keep the lock (even for
+        // a first attempt) until the operator verifies the orders list or
+        // explicitly dismisses it.
+        setUncertainSubmission(lockKey, true);
+        setUncertain(true);
+        setReconcile(false);
+        setError(
+          `${formatMasterError(result.error, "Could not create the order.")} Verify the orders list before retrying.`,
+        );
         return;
       }
 
@@ -465,7 +475,7 @@ export function CreateOrderDrawer({
                 label="Order date"
                 htmlFor={`${formId}-date`}
                 required
-                hint="Offers are evaluated against this date."
+                hint={`Offers are evaluated against this date. Blank uses today (${effectiveOrderDate}).`}
               >
                 <TextInput
                   id={`${formId}-date`}
@@ -643,6 +653,7 @@ export function CreateOrderDrawer({
                               updateLine(line.key, {
                                 productId: event.target.value,
                                 appliedOfferId: "",
+                                appliedOfferTitle: "",
                               })
                             }
                           >
@@ -713,27 +724,64 @@ export function CreateOrderDrawer({
                         hint={
                           priced?.eligible_offers.length
                             ? "Auto applies the best eligible offer."
-                            : "No active offer matches this product/buyer."
+                            : line.appliedOfferId
+                              ? "The selected offer is not valid for the current product/quantity; clear it or adjust the line."
+                              : "No active offer matches this product/buyer."
                         }
                       >
-                        <SelectInput
-                          id={`${formId}-offer-${line.key}`}
-                          value={line.appliedOfferId}
-                          onChange={(event) =>
-                            updateLine(line.key, { appliedOfferId: event.target.value })
-                          }
-                          disabled={!selectedProduct || !priced?.eligible_offers.length}
-                        >
-                          <option value="">Auto / best offer</option>
-                          {(priced?.eligible_offers ?? []).map((offer) => (
-                            <option key={offer.id} value={offer.id}>
-                              {offer.title}
-                              {offer.offer_type === "buy_x_get_y"
-                                ? ` · buy ${offer.buy_quantity} get ${offer.get_free_quantity}`
-                                : ` · ${offer.extra_discount_pct}% extra`}
-                            </option>
-                          ))}
-                        </SelectInput>
+                        <div className="flex items-center gap-2">
+                          <SelectInput
+                            id={`${formId}-offer-${line.key}`}
+                            className="flex-1"
+                            value={line.appliedOfferId}
+                            onChange={(event) => {
+                              const nextOfferId = event.target.value;
+                              const nextOffer = (priced?.eligible_offers ?? []).find(
+                                (offer) => offer.id === nextOfferId,
+                              );
+
+                              updateLine(line.key, {
+                                appliedOfferId: nextOfferId,
+                                appliedOfferTitle: nextOffer?.title ?? "",
+                              });
+                            }}
+                            disabled={
+                              !selectedProduct ||
+                              (!line.appliedOfferId && !priced?.eligible_offers.length)
+                            }
+                          >
+                            <option value="">Auto / best offer</option>
+                            {line.appliedOfferId &&
+                            !(priced?.eligible_offers ?? []).some(
+                              (offer) => offer.id === line.appliedOfferId,
+                            ) ? (
+                              <option value={line.appliedOfferId}>
+                                {line.appliedOfferTitle || "Selected offer (no longer compatible)"}
+                              </option>
+                            ) : null}
+                            {(priced?.eligible_offers ?? []).map((offer) => (
+                              <option key={offer.id} value={offer.id}>
+                                {offer.title}
+                                {offer.offer_type === "buy_x_get_y"
+                                  ? ` · buy ${offer.buy_quantity} get ${offer.get_free_quantity}`
+                                  : ` · ${offer.extra_discount_pct}% extra`}
+                              </option>
+                            ))}
+                          </SelectInput>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() =>
+                              updateLine(line.key, {
+                                appliedOfferId: "",
+                                appliedOfferTitle: "",
+                              })
+                            }
+                            disabled={!line.appliedOfferId}
+                          >
+                            Clear
+                          </Button>
+                        </div>
                       </FormField>
                     </div>
 
