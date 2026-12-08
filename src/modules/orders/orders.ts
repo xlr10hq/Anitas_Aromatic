@@ -1018,7 +1018,9 @@ export async function createOrder(
     p_items: parsed.data.items.map((item) => ({
       product_id: item.product_id,
       billed_quantity: item.billed_quantity,
-      free_quantity: item.free_quantity ?? 0,
+      // Omitted benefits are derived by the RPC from the applied offer so
+      // booking matches previewOrderPricing(); an explicit 0 stays an override.
+      free_quantity: item.free_quantity ?? null,
       unit_mrp: item.unit_mrp ?? null,
       applied_offer_id: item.applied_offer_id ?? null,
       extra_discount_pct: item.extra_discount_pct ?? null,

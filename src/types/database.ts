@@ -1,7 +1,7 @@
 /**
- * Database contract for Sprint 0–7.
+ * Database contract for Sprint 0–8.
  *
- * Hand-written to mirror `supabase/migrations/0001` – `0016`. Regenerate with
+ * Hand-written to mirror `supabase/migrations/0001` – `0018`. Regenerate with
  * `supabase gen types typescript` once the CLI is wired to the testing project,
  * then keep the exported aliases below in sync.
  */
@@ -65,6 +65,7 @@ export const ORDER_CHANNELS = [
   "flipkart",
 ] as const;
 export const ORDER_STATUSES = ["pending", "dispatched", "cancelled"] as const;
+export const CLAIM_STATUSES = ["pending", "settled"] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];
 export type LocationType = (typeof LOCATION_TYPES)[number];
@@ -81,6 +82,7 @@ export type PoStatus = (typeof PO_STATUSES)[number];
 export type StockAdjustmentReason = (typeof STOCK_ADJUSTMENT_REASONS)[number];
 export type OrderChannel = (typeof ORDER_CHANNELS)[number];
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
+export type ClaimStatus = (typeof CLAIM_STATUSES)[number];
 
 // ---------------------------------------------------------------------------
 // Row / Insert / Update types
@@ -268,6 +270,8 @@ export type BuyerRow = {
   rupyz_customer_id: string | null;
   company_name: string;
   buyer_type: BuyerType;
+  /** Stable house D2C channel binding; NULL for every non-house buyer. */
+  house_channel: OrderChannel | null;
   gstin: string | null;
   base_discount_pct: number;
   payment_terms: string | null;
@@ -290,6 +294,7 @@ export type BuyerInsert = {
   rupyz_customer_id?: string | null;
   company_name: string;
   buyer_type: BuyerType;
+  house_channel?: OrderChannel | null;
   gstin?: string | null;
   base_discount_pct?: number;
   payment_terms?: string | null;
@@ -757,6 +762,100 @@ export type OrderDispatchAllocationInsert = {
 
 /** Append-only: no Update type is exposed on purpose. */
 
+// ---------------------------------------------------------------------------
+// Distributor monthly claims (Sprint 8)
+// Written only by dispatch_order(); settled only by settle_distributor_claim().
+// ---------------------------------------------------------------------------
+export type DistributorClaimRow = {
+  id: string;
+  buyer_id: string;
+  order_id: string;
+  order_item_id: string;
+  /** First day of the month the order was dispatched in (IST). */
+  claim_month: string;
+  order_date: string;
+  dispatched_at: string;
+  billed_quantity: number;
+  unit_mrp: number;
+  line_gross: number;
+  base_discount_pct: number;
+  final_discount_pct: number;
+  /** Signed `final_discount_pct - base_discount_pct`. */
+  variance_pct: number;
+  base_discount_amount: number;
+  actual_discount_amount: number;
+  /** Signed `actual_discount_amount - base_discount_amount`; never zero. */
+  rupee_variance: number;
+  status: ClaimStatus;
+  settlement_id: string | null;
+  settled_by: string | null;
+  settled_at: string | null;
+  payment_reference: string | null;
+  settlement_notes: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DistributorClaimInsert = {
+  id?: string;
+  buyer_id: string;
+  order_id: string;
+  order_item_id: string;
+  claim_month: string;
+  order_date: string;
+  dispatched_at: string;
+  billed_quantity: number;
+  unit_mrp: number;
+  line_gross: number;
+  base_discount_pct: number;
+  final_discount_pct: number;
+  variance_pct: number;
+  base_discount_amount: number;
+  actual_discount_amount: number;
+  rupee_variance: number;
+  status?: ClaimStatus;
+  settlement_id?: string | null;
+  settled_by?: string | null;
+  settled_at?: string | null;
+  payment_reference?: string | null;
+  settlement_notes?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+/** RPC-only writes: no direct Update type is exposed on purpose. */
+
+export type DistributorClaimSettlementRow = {
+  id: string;
+  settlement_number: string;
+  buyer_id: string;
+  claim_month: string;
+  claim_count: number;
+  /** Signed net variance: positive = credit owed to the distributor. */
+  net_variance_amount: number;
+  payment_reference: string;
+  notes: string | null;
+  settled_by: string;
+  settled_at: string;
+  created_at: string;
+};
+
+export type DistributorClaimSettlementInsert = {
+  id?: string;
+  settlement_number?: string;
+  buyer_id: string;
+  claim_month: string;
+  claim_count: number;
+  net_variance_amount: number;
+  payment_reference: string;
+  notes?: string | null;
+  settled_by: string;
+  settled_at?: string;
+  created_at?: string;
+};
+
+/** Append-only: no Update type is exposed on purpose. */
+
 
 export type BatchRow = {
   id: string;
@@ -989,9 +1088,11 @@ export type AdjustStockManuallyResult = {
 export type CreateOrderItemInput = {
   product_id: string;
   billed_quantity: number;
-  free_quantity?: number;
+  /** Omit or send `null` to derive the offer's free units server-side. */
+  free_quantity?: number | null;
   unit_mrp?: number | null;
   applied_offer_id?: string | null;
+  /** Omit or send `null` to derive the offer's extra discount server-side. */
   extra_discount_pct?: number | null;
   final_discount_pct?: number | null;
 };
@@ -1043,6 +1144,25 @@ export type DispatchOrderResult = {
   order_number: string;
   dispatched_at: string;
 };
+
+// ---------------------------------------------------------------------------
+// Sprint 8 RPC argument types
+// ---------------------------------------------------------------------------
+export type SettleDistributorClaimArgs = {
+  p_buyer_id: string;
+  p_claim_month: string;
+  p_payment_reference: string;
+  p_notes?: string | null;
+};
+
+export type SettleDistributorClaimResult = {
+  settlement_id: string;
+  settlement_number: string;
+  settled_claim_count: number;
+  net_variance_amount: number;
+  settled_at: string;
+};
+
 
 
 // ---------------------------------------------------------------------------
@@ -1495,6 +1615,69 @@ export type Database = {
           },
         ];
       };
+      distributor_claims: {
+        Row: DistributorClaimRow;
+        Insert: DistributorClaimInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "distributor_claims_buyer_id_fkey";
+            columns: ["buyer_id"];
+            isOneToOne: false;
+            referencedRelation: "buyers";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "distributor_claims_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "distributor_claims_order_item_id_fkey";
+            columns: ["order_item_id"];
+            isOneToOne: true;
+            referencedRelation: "order_items";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "distributor_claims_settlement_id_fkey";
+            columns: ["settlement_id"];
+            isOneToOne: false;
+            referencedRelation: "distributor_claim_settlements";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "distributor_claims_settled_by_fkey";
+            columns: ["settled_by"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      distributor_claim_settlements: {
+        Row: DistributorClaimSettlementRow;
+        Insert: DistributorClaimSettlementInsert;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "distributor_claim_settlements_buyer_id_fkey";
+            columns: ["buyer_id"];
+            isOneToOne: false;
+            referencedRelation: "buyers";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "distributor_claim_settlements_settled_by_fkey";
+            columns: ["settled_by"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1609,6 +1792,10 @@ export type Database = {
         Args: DispatchOrderArgs;
         Returns: DispatchOrderResult[];
       };
+      settle_distributor_claim: {
+        Args: SettleDistributorClaimArgs;
+        Returns: SettleDistributorClaimResult[];
+      };
     };
     Enums: {
       user_role: UserRole;
@@ -1626,6 +1813,7 @@ export type Database = {
       stock_adjustment_reason: StockAdjustmentReason;
       order_channel: OrderChannel;
       order_status: OrderStatus;
+      claim_status: ClaimStatus;
     };
     CompositeTypes: {
       [_ in never]: never;
@@ -1655,6 +1843,7 @@ export const poStatusSchema = z.enum(PO_STATUSES);
 export const stockAdjustmentReasonSchema = z.enum(STOCK_ADJUSTMENT_REASONS);
 export const orderChannelSchema = z.enum(ORDER_CHANNELS);
 export const orderStatusSchema = z.enum(ORDER_STATUSES);
+export const claimStatusSchema = z.enum(CLAIM_STATUSES);
 
 export const uuidSchema = z.uuid("Must be a valid UUID");
 

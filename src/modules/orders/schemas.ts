@@ -157,7 +157,7 @@ export const orderPricingLineSchema = z
   .object({
     product_id: uuidSchema,
     billed_quantity: positiveInteger("Billed quantity"),
-    free_quantity: nonNegativeInteger("Free quantity").optional(),
+    free_quantity: nonNegativeInteger("Free quantity").nullish(),
     unit_mrp: moneySchema.nullable().optional(),
     applied_offer_id: uuidSchema.nullable().optional(),
     extra_discount_pct: discountPctSchema.nullable().optional(),
