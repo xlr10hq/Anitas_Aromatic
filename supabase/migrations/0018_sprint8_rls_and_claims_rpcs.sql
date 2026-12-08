@@ -105,6 +105,7 @@ declare
   v_offer_id        uuid;
   v_billed          integer;
   v_free            integer;
+  v_free_bigint     bigint;
   v_unit_mrp        numeric(12, 2);
   v_extra           numeric(5, 2);
   v_final           numeric(5, 2);
@@ -400,8 +401,18 @@ begin
          and coalesce(v_offer_buy_qty, 0) > 0
          and coalesce(v_offer_free_qty, 0) > 0
       then
-        -- Integer division matches Math.floor(billed / buy) * free.
-        v_free := (v_billed / v_offer_buy_qty) * v_offer_free_qty;
+        -- Integer division matches Math.floor(billed / buy) * free. Compute in
+        -- bigint so a large billed quantity can never overflow integer before
+        -- the 1,000,000 cap is enforced.
+        v_free_bigint := (v_billed::bigint / v_offer_buy_qty::bigint)
+          * v_offer_free_qty::bigint;
+
+        if v_free_bigint > 1000000 then
+          raise exception 'free_quantity is too large for product %', v_product.sku_code
+            using errcode = '22023';
+        end if;
+
+        v_free := v_free_bigint::integer;
       else
         v_free := 0;
       end if;
@@ -1501,15 +1512,17 @@ begin
         oi.billed_quantity,
         oi.unit_mrp,
         oi.line_gross,
-        oi.base_discount_pct,
         oi.final_discount_pct,
         oi.line_discount
       from public.order_items oi
       where oi.order_id = p_order_id
       order by oi.id asc
     loop
+      -- The distributor's current base discount at dispatch is authoritative:
+      -- the booked order_items.base_discount_pct may be stale if the buyer's
+      -- terms changed between booking and dispatch.
       v_base_disc_amt := round(
-        v_oi.billed_quantity * v_oi.unit_mrp * v_oi.base_discount_pct / 100.0,
+        v_oi.billed_quantity * v_oi.unit_mrp * v_buyer.base_discount_pct / 100.0,
         2
       );
       v_actual_disc_amt := v_oi.line_discount;
@@ -1544,9 +1557,9 @@ begin
           v_oi.billed_quantity,
           v_oi.unit_mrp,
           v_oi.line_gross,
-          v_oi.base_discount_pct,
+          v_buyer.base_discount_pct,
           v_oi.final_discount_pct,
-          v_oi.final_discount_pct - v_oi.base_discount_pct,
+          v_oi.final_discount_pct - v_buyer.base_discount_pct,
           v_base_disc_amt,
           v_actual_disc_amt,
           v_rupee_variance,

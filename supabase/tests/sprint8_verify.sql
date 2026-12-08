@@ -341,6 +341,62 @@ end
 $$;
 
 -- ----------------------------------------------------------------------------
+-- Phase 2b — oversized derived free quantity fails cleanly (no int overflow)
+-- ----------------------------------------------------------------------------
+do $$
+declare
+  v_main  uuid;
+  v_p1    uuid;
+  v_dist  uuid;
+  v_offer uuid;
+begin
+  select id into v_main
+  from public.storage_locations
+  where location_type = 'main_office' and name = 'Main Office'
+  limit 1;
+
+  select id into v_p1 from public.products where sku_code = 'S8-P1';
+  select id into v_dist from public.buyers where company_name = 'S8 Distributor';
+
+  -- billed 1,000,000 * 10,000 free units per unit would overflow int4 if the
+  -- derivation were not computed in bigint and capped before narrowing.
+  insert into public.offers (
+    title, offer_type, applicable_product_id, applicable_buyer_type,
+    buy_quantity, get_free_quantity, extra_discount_pct, is_active
+  )
+  values (
+    'S8 Huge Free', 'buy_x_get_y', v_p1, 'distributor', 1, 10000, 0, true
+  )
+  returning id into v_offer;
+
+  begin
+    perform public.create_order_with_items(
+      p_channel                     => 'in_house',
+      p_buyer_id                    => v_dist,
+      p_fulfilled_from_location_id  => v_main,
+      p_items                       => jsonb_build_array(
+        jsonb_build_object(
+          'product_id', v_p1,
+          'billed_quantity', 1000000,
+          'applied_offer_id', v_offer
+        )
+      )
+    );
+
+    raise exception 'TEST FAILED: an oversized derived free_quantity was accepted'
+      using errcode = '90860';
+  exception
+    when sqlstate '22023' then
+      if position('free_quantity is too large' in sqlerrm) = 0 then
+        raise exception 'TEST FAILED: unexpected 22023 message: %', sqlerrm;
+      end if;
+
+      raise notice 'PASS 8b: oversized derived free_quantity is rejected with 22023, not an integer overflow';
+  end;
+end
+$$;
+
+-- ----------------------------------------------------------------------------
 -- Phase 3 — opposing variances net to zero on dispatch
 -- ----------------------------------------------------------------------------
 do $$
@@ -556,6 +612,78 @@ end
 $$;
 
 -- ----------------------------------------------------------------------------
+-- Phase 4b — claims use the distributor's base discount at dispatch time
+-- ----------------------------------------------------------------------------
+do $$
+declare
+  v_main   uuid;
+  v_p1     uuid;
+  v_dist   uuid;
+  v_order  uuid;
+  v_month  date := date_trunc('month', (now() at time zone 'Asia/Kolkata')::date)::date;
+  v_claim  public.distributor_claims;
+begin
+  select id into v_main
+  from public.storage_locations
+  where location_type = 'main_office' and name = 'Main Office'
+  limit 1;
+
+  select id into v_p1 from public.products where sku_code = 'S8-P1';
+
+  insert into public.buyers (company_name, buyer_type, base_discount_pct)
+  values ('S8 Terms Distributor', 'distributor', 20)
+  returning id into v_dist;
+
+  -- Booked while the distributor's base discount is 20%.
+  select o.order_id into v_order
+  from public.create_order_with_items(
+    p_channel                     => 'in_house',
+    p_buyer_id                    => v_dist,
+    p_fulfilled_from_location_id  => v_main,
+    p_items                       => jsonb_build_array(
+      jsonb_build_object(
+        'product_id', v_p1,
+        'billed_quantity', 10,
+        'final_discount_pct', 25
+      )
+    )
+  ) o;
+
+  -- Terms change between booking and dispatch: 20% -> 10%.
+  update public.buyers set base_discount_pct = 10 where id = v_dist;
+
+  perform public.dispatch_order(p_order_id => v_order);
+
+  select * into v_claim
+  from public.distributor_claims
+  where buyer_id = v_dist
+    and claim_month = v_month
+  order by id
+  limit 1;
+
+  if v_claim.id is null then
+    raise exception 'TEST FAILED: no claim was created for the terms-change order';
+  end if;
+
+  if v_claim.base_discount_pct <> 10 then
+    raise exception 'TEST FAILED: claim snapshotted base % instead of the dispatch-time 10',
+      v_claim.base_discount_pct;
+  end if;
+
+  -- gross 3000, actual 25% = 750, dispatch-time base 10% = 300 -> +450.
+  if v_claim.base_discount_amount <> 300.00
+     or v_claim.rupee_variance <> 450.00
+     or v_claim.variance_pct <> 15.00
+  then
+    raise exception 'TEST FAILED: dispatch-time base discount not applied (base %, variance %, pct %)',
+      v_claim.base_discount_amount, v_claim.rupee_variance, v_claim.variance_pct;
+  end if;
+
+  raise notice 'PASS 10b: claims use the distributor base discount at dispatch, not at booking';
+end
+$$;
+
+-- ----------------------------------------------------------------------------
 -- Phase 5a — editor: read-only on claims, cannot settle
 -- ----------------------------------------------------------------------------
 reset role;
@@ -752,6 +880,18 @@ begin
   exception
     when sqlstate '22023' then
       raise notice 'PASS 15: a blank payment reference is rejected (22023)';
+  end;
+
+  -- Settlement numbering is owner-only: API roles can neither mint a number nor
+  -- advance the shared sequence directly.
+  begin
+    perform public.generate_claim_settlement_number();
+
+    raise exception 'TEST FAILED: authenticated minted a settlement number'
+      using errcode = '90842';
+  exception
+    when sqlstate '42501' then
+      raise notice 'PASS 15b: authenticated cannot call generate_claim_settlement_number() (42501)';
   end;
 
   -- Real settlement of the month.

@@ -173,6 +173,7 @@ create sequence if not exists public.claim_settlement_number_seq start 1;
 
 revoke all on sequence public.claim_settlement_number_seq from public;
 revoke all on sequence public.claim_settlement_number_seq from anon;
+revoke all on sequence public.claim_settlement_number_seq from authenticated;
 
 create or replace function public.generate_claim_settlement_number()
 returns text
@@ -196,6 +197,10 @@ comment on function public.generate_claim_settlement_number() is
 
 revoke all on function public.generate_claim_settlement_number() from public;
 revoke all on function public.generate_claim_settlement_number() from anon;
+-- API roles may never mint settlement numbers directly: only the SECURITY
+-- DEFINER settle_distributor_claim() (which runs as the function owner)
+-- evaluates the settlement_number default.
+revoke all on function public.generate_claim_settlement_number() from authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 3. public.distributor_claim_settlements (append-only)

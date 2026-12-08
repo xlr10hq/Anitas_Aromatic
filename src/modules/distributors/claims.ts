@@ -39,7 +39,7 @@ const CLAIM_SELECT =
   + "buyer:buyers!distributor_claims_buyer_id_fkey(id,company_name,gstin,city,base_discount_pct),"
   + "order:orders!distributor_claims_order_id_fkey(id,order_number,order_date),"
   + "order_item:order_items!distributor_claims_order_item_id_fkey(id,product_id,product:products!order_items_product_id_fkey(sku_code,name)),"
-  + "settlement:distributor_claim_settlements!distributor_claims_settlement_id_fkey(id,settlement_number,payment_reference,settled_at)";
+  + "settlement:distributor_claim_settlements!distributor_claims_settlement_id_fkey(id,settlement_number,claim_count,net_variance_amount,payment_reference,settled_at)";
 
 const SETTLEMENT_SELECT =
   "id,settlement_number,buyer_id,claim_month,claim_count,net_variance_amount,payment_reference,notes,settled_by,settled_at,created_at,"
@@ -63,6 +63,8 @@ type ClaimQueryRow = DistributorClaimRow & {
   settlement: {
     id: string;
     settlement_number: string;
+    claim_count: number;
+    net_variance_amount: number;
     payment_reference: string;
     settled_at: string;
   } | null;
@@ -255,24 +257,18 @@ export async function getMonthlyDistributorClaims(
         summary.settled_net_variance + row.rupee_variance,
       );
 
-      if (row.settlement_id) {
-        const existing = group.settlements.get(row.settlement_id);
-
-        if (existing) {
-          existing.claim_count += 1;
-          existing.net_variance_amount = round2(
-            existing.net_variance_amount + row.rupee_variance,
-          );
-        } else {
-          group.settlements.set(row.settlement_id, {
-            settlement_id: row.settlement_id,
-            settlement_number: row.settlement?.settlement_number ?? "",
-            claim_count: 1,
-            net_variance_amount: round2(row.rupee_variance),
-            payment_reference: row.payment_reference ?? row.settlement?.payment_reference ?? "",
-            settled_at: row.settled_at ?? row.settlement?.settled_at ?? "",
-          });
-        }
+      if (row.settlement_id && !group.settlements.has(row.settlement_id)) {
+        // Settlement header totals are the stored distributor_claim_settlements
+        // values, never recomputed from the (possibly search/status filtered)
+        // claim rows in this report.
+        group.settlements.set(row.settlement_id, {
+          settlement_id: row.settlement_id,
+          settlement_number: row.settlement?.settlement_number ?? "",
+          claim_count: row.settlement?.claim_count ?? 0,
+          net_variance_amount: row.settlement?.net_variance_amount ?? 0,
+          payment_reference: row.payment_reference ?? row.settlement?.payment_reference ?? "",
+          settled_at: row.settled_at ?? row.settlement?.settled_at ?? "",
+        });
       }
     } else {
       group.pending_count += 1;

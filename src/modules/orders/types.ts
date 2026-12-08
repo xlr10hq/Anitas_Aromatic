@@ -153,7 +153,8 @@ export type OrderFilter = {
 export type OrderPricingLineInput = {
   product_id: string;
   billed_quantity: number;
-  free_quantity?: number;
+  /** `null`/omitted lets the server derive the applied offer's free units. */
+  free_quantity?: number | null;
   unit_mrp?: number | null;
   applied_offer_id?: string | null;
   extra_discount_pct?: number | null;
