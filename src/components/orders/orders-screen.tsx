@@ -46,6 +46,8 @@ export interface OrdersScreenProps {
   initialSearch: string;
   initialOffset: number;
   hasMore: boolean;
+  /** `/orders?create=1&buyerId=…` prefill from the B2B reorder tracker. */
+  initialCreateBuyerId: string;
 }
 
 export function OrdersScreen({
@@ -61,6 +63,7 @@ export function OrdersScreen({
   initialSearch,
   initialOffset,
   hasMore,
+  initialCreateBuyerId,
 }: OrdersScreenProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -69,6 +72,8 @@ export function OrdersScreen({
   const [search, setSearch] = useState(initialSearch);
   const [notice, setNotice] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createBuyerPrefill, setCreateBuyerPrefill] = useState(initialCreateBuyerId);
+  const prefillHandledRef = useRef(false);
   const [detailOrder, setDetailOrder] = useState<OrderListItem | null>(null);
   const [dispatchOrder, setDispatchOrder] = useState<OrderListItem | null>(null);
 
@@ -76,6 +81,24 @@ export function OrdersScreen({
   const lastPushedTabRef = useRef<OrderStatusTab>(initialTab);
 
   useEffect(() => setTab(initialTab), [initialTab]);
+
+  // Open the create drawer once for a reorder-tracker deep link, then strip the
+  // prefill params so later "Create Order" clicks start empty.
+  useEffect(() => {
+    if (!canWrite || !initialCreateBuyerId || prefillHandledRef.current) {
+      return;
+    }
+
+    prefillHandledRef.current = true;
+    setCreateBuyerPrefill(initialCreateBuyerId);
+    setCreateOpen(true);
+
+    const params = new URLSearchParams(window.location.search);
+    params.delete("create");
+    params.delete("buyerId");
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [canWrite, initialCreateBuyerId, pathname, router]);
 
   // A server echo of our own pushed tab/search must not clobber active typing.
   useEffect(() => {
@@ -270,6 +293,7 @@ export function OrdersScreen({
               size="sm"
               onClick={() => {
                 setNotice(null);
+                setCreateBuyerPrefill("");
                 setCreateOpen(true);
               }}
             >
@@ -405,6 +429,7 @@ export function OrdersScreen({
                               size="sm"
                               onClick={() => {
                                 setNotice(null);
+                                setCreateBuyerPrefill("");
                                 setCreateOpen(true);
                               }}
                             >
@@ -448,13 +473,17 @@ export function OrdersScreen({
         </>
       )}
 
-      {createOpen ? (
+      {canWrite && createOpen ? (
         <CreateOrderDrawer
           open
+          initialBuyerId={createBuyerPrefill}
           products={products}
           buyers={buyers}
           locations={locations}
-          onClose={() => setCreateOpen(false)}
+          onClose={() => {
+            setCreateOpen(false);
+            setCreateBuyerPrefill("");
+          }}
           onSaved={handleCreated}
         />
       ) : null}
