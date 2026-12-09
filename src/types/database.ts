@@ -1163,6 +1163,21 @@ export type SettleDistributorClaimResult = {
   settled_at: string;
 };
 
+// ---------------------------------------------------------------------------
+// Sprint 9 RPC argument types
+// ---------------------------------------------------------------------------
+export type GetDashboardSummaryArgs = {
+  /** Trend window in days (1–365); omit for the 30-day default. */
+  p_days?: number;
+};
+
+export type GlobalSearchArgs = {
+  /** Literal search term, 1–120 characters after trimming. */
+  p_query: string;
+  /** Max hits per group (1–20); omit for the 5 default. */
+  p_limit_per_group?: number;
+};
+
 
 
 // ---------------------------------------------------------------------------
@@ -1795,6 +1810,14 @@ export type Database = {
       settle_distributor_claim: {
         Args: SettleDistributorClaimArgs;
         Returns: SettleDistributorClaimResult[];
+      };
+      get_dashboard_summary: {
+        Args: GetDashboardSummaryArgs;
+        Returns: Record<string, unknown>;
+      };
+      global_search: {
+        Args: GlobalSearchArgs;
+        Returns: Record<string, unknown>;
       };
     };
     Enums: {

@@ -52,6 +52,11 @@ export type OrderListItem = {
   discount_amount: number;
   net_amount: number;
   item_count: number;
+  /** Sum of `billed_quantity` across the order lines (billed vs free split). */
+  billed_quantity_total: number;
+  /** Sum of `free_quantity` across the order lines (billed vs free split). */
+  free_quantity_total: number;
+  /** Sum of `total_quantity` (billed + free) across the order lines. */
   total_quantity: number;
   created_by: string;
   created_by_name: string | null;
@@ -257,6 +262,11 @@ export type OrderFefoBatchAllocation = {
   batch_number: string;
   expiry_date: string;
   batch_mrp: number;
+  /**
+   * Stock available on this batch **before** the FEFO pick, so the dispatch
+   * drawer can show "picking 5 of 12" without a second balance lookup (0019).
+   */
+  available_qty: number;
   quantity: number;
 };
 

@@ -46,6 +46,8 @@ export async function getOrderFefoSuggestions(
     return { data: null, error: "Could not build the FEFO suggestion." };
   }
 
+  // The RPC payload is already typed metadata + arrays; the cast is safe and
+  // each `product_allocations[]` entry carries `available_qty` since 0019.
   return { data: data as unknown as OrderFefoSuggestion, error: null };
 }
 

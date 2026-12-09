@@ -115,7 +115,12 @@ type OrderItemQueryRow = {
   offer: { title: string } | null;
 };
 
-type OrderStats = { item_count: number; total_quantity: number };
+type OrderStats = {
+  item_count: number;
+  billed_quantity_total: number;
+  free_quantity_total: number;
+  total_quantity: number;
+};
 
 async function fetchAllPagesChunked<T>(
   ids: readonly string[],
@@ -146,8 +151,56 @@ function nextUtcDay(date: string): string {
   return next.toISOString().slice(0, 10);
 }
 
-function round2(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+/**
+ * Exact decimal arithmetic for the pricing preview.
+ *
+ * PostgreSQL bills with `numeric` and rounds half away from zero to 2dp. JS
+ * floats cannot reproduce that (`0.1 + 0.2`, `4.26 * 3`), so every 2-dp input is
+ * converted to an exact scaled `BigInt` and all multiplication happens on
+ * integers. `toHundredths()` is exact because the Zod schemas already reject
+ * values with more than 2 decimals.
+ */
+const BIGINT_ZERO = BigInt(0);
+const BIGINT_TWO = BigInt(2);
+
+/** 2-dp value `9.99` -> `999n` (hundredths of a rupee / percent). */
+function toHundredths(value: number): bigint {
+  return BigInt(Math.round(value * 100));
+}
+
+/** `numerator / denominator` rounded half away from zero (PostgreSQL `round`). */
+function divideRoundHalfAway(numerator: bigint, denominator: bigint): bigint {
+  const negative = numerator < BIGINT_ZERO;
+  const absolute = negative ? -numerator : numerator;
+  const quotient = absolute / denominator;
+  const remainder = absolute % denominator;
+  const rounded = remainder * BIGINT_TWO >= denominator ? quotient + BigInt(1) : quotient;
+
+  return negative ? -rounded : rounded;
+}
+
+/** Exact `billed_quantity * unit_mrp`, in hundredths. */
+function lineGrossHundredths(billedQuantity: number, unitMrp: number): bigint {
+  return BigInt(billedQuantity) * toHundredths(unitMrp);
+}
+
+/**
+ * Exact `round(billed_quantity * unit_mrp * final_discount_pct / 100, 2)`,
+ * in hundredths: `(B * M * P) / 10_000` where all three are scaled by 100.
+ */
+function lineDiscountHundredths(
+  billedQuantity: number,
+  unitMrp: number,
+  finalDiscountPct: number,
+): bigint {
+  const numerator = BigInt(billedQuantity) * toHundredths(unitMrp) * toHundredths(finalDiscountPct);
+
+  return divideRoundHalfAway(numerator, BigInt(10_000));
+}
+
+/** `999n` -> `9.99` (the exact double nearest to the 2-dp decimal). */
+function hundredthsToNumber(value: bigint): number {
+  return Number(value) / 100;
 }
 
 async function loadOrderStats(
@@ -160,13 +213,23 @@ async function loadOrderStats(
     return { data: stats, error: null };
   }
 
-  const rows: Array<{ order_id: string; total_quantity: number }> = [];
+  const rows: Array<{
+    order_id: string;
+    billed_quantity: number;
+    free_quantity: number;
+    total_quantity: number;
+  }> = [];
 
   for (const chunk of chunkArray(orderIds)) {
-    const result = await fetchAllPages<{ order_id: string; total_quantity: number }>(() =>
+    const result = await fetchAllPages<{
+      order_id: string;
+      billed_quantity: number;
+      free_quantity: number;
+      total_quantity: number;
+    }>(() =>
       supabase
         .from("order_items")
-        .select("order_id,total_quantity")
+        .select("order_id,billed_quantity,free_quantity,total_quantity")
         .in("order_id", chunk)
         .order("id", { ascending: true }),
     );
@@ -179,8 +242,15 @@ async function loadOrderStats(
   }
 
   for (const row of rows) {
-    const current = stats.get(row.order_id) ?? { item_count: 0, total_quantity: 0 };
+    const current = stats.get(row.order_id) ?? {
+      item_count: 0,
+      billed_quantity_total: 0,
+      free_quantity_total: 0,
+      total_quantity: 0,
+    };
     current.item_count += 1;
+    current.billed_quantity_total += row.billed_quantity;
+    current.free_quantity_total += row.free_quantity;
     current.total_quantity += row.total_quantity;
     stats.set(row.order_id, current);
   }
@@ -244,6 +314,8 @@ function toOrderListItem(
     discount_amount: row.discount_amount,
     net_amount: row.net_amount,
     item_count: stats?.item_count ?? 0,
+    billed_quantity_total: stats?.billed_quantity_total ?? 0,
+    free_quantity_total: stats?.free_quantity_total ?? 0,
     total_quantity: stats?.total_quantity ?? 0,
     created_by: row.created_by,
     created_by_name: userNameById.get(row.created_by) ?? null,
@@ -615,6 +687,8 @@ async function loadOrderDetail(
 
   const stats: OrderStats = {
     item_count: lines.length,
+    billed_quantity_total: lines.reduce((total, line) => total + line.billed_quantity, 0),
+    free_quantity_total: lines.reduce((total, line) => total + line.free_quantity, 0),
     total_quantity: lines.reduce((total, line) => total + line.total_quantity, 0),
   };
 
@@ -822,6 +896,12 @@ export async function previewOrderPricing(
     net_amount: 0,
   };
 
+  // Exact integer accumulators (hundredths) so the preview never drifts a
+  // paisa away from the PostgreSQL generated columns.
+  let grossAmountHundredths = BIGINT_ZERO;
+  let discountAmountHundredths = BIGINT_ZERO;
+  let netAmountHundredths = BIGINT_ZERO;
+
   for (const item of parsed.data.items) {
     const { data: product, error: productError } = await supabase
       .from("products")
@@ -941,9 +1021,20 @@ export async function previewOrderPricing(
 
     const unitMrp = item.unit_mrp ?? product.default_mrp;
     const totalQuantity = item.billed_quantity + freeQuantity;
-    const lineGross = round2(item.billed_quantity * unitMrp);
-    const lineDiscount = round2((item.billed_quantity * unitMrp * finalDiscount) / 100);
-    const lineNet = round2(lineGross - lineDiscount);
+
+    // Exact integer maths: identical to PostgreSQL `round(numeric, 2)` on the
+    // `order_items` generated columns (half away from zero, no float drift).
+    const lineGrossH = lineGrossHundredths(item.billed_quantity, unitMrp);
+    const lineDiscountH = lineDiscountHundredths(
+      item.billed_quantity,
+      unitMrp,
+      finalDiscount,
+    );
+    const lineNetH = lineGrossH - lineDiscountH;
+
+    const lineGross = hundredthsToNumber(lineGrossH);
+    const lineDiscount = hundredthsToNumber(lineDiscountH);
+    const lineNet = hundredthsToNumber(lineNetH);
 
     lines.push({
       product_id: product.id,
@@ -968,10 +1059,14 @@ export async function previewOrderPricing(
 
     totals.billed_quantity += item.billed_quantity;
     totals.free_quantity += freeQuantity;
-    totals.gross_amount = round2(totals.gross_amount + lineGross);
-    totals.discount_amount = round2(totals.discount_amount + lineDiscount);
-    totals.net_amount = round2(totals.net_amount + lineNet);
+    grossAmountHundredths += lineGrossH;
+    discountAmountHundredths += lineDiscountH;
+    netAmountHundredths += lineNetH;
   }
+
+  totals.gross_amount = hundredthsToNumber(grossAmountHundredths);
+  totals.discount_amount = hundredthsToNumber(discountAmountHundredths);
+  totals.net_amount = hundredthsToNumber(netAmountHundredths);
 
   return {
     data: {
