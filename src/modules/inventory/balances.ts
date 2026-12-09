@@ -342,9 +342,61 @@ export async function listFinishedGoodsInventory(
   // hidden by the batch-level filters below.
   const skuTotals = new Map<string, number>();
 
-  for (const row of balances) {
-    const key = `${row.item_id}:${row.location_id}`;
-    skuTotals.set(key, (skuTotals.get(key) ?? 0) + (row.on_hand - row.reserved));
+  if (batch_id) {
+    // A single-batch lookup must still report the product-wide total at that
+    // location, so re-read every batch for the matched products/locations
+    // (without the `batch_id` filter) before computing `skuTotals`. This keeps
+    // `sku_total_available` / `low_stock` independent of the batch pre-filter.
+    const totalRows: Array<{
+      item_id: string;
+      location_id: string;
+      on_hand: number;
+      reserved: number;
+    }> = [];
+
+    const matchedProductIds = Array.from(new Set(balances.map((row) => row.item_id)));
+    const matchedLocationIds = Array.from(new Set(balances.map((row) => row.location_id)));
+
+    for (const productChunk of chunkArray(matchedProductIds)) {
+      for (const locationChunk of chunkArray(matchedLocationIds)) {
+        const result = await fetchAllPages<{
+          item_id: string;
+          location_id: string;
+          on_hand: number;
+          reserved: number;
+        }>(() =>
+          supabase
+            .from("stock_balances")
+            .select("item_id,location_id,on_hand,reserved")
+            .eq("item_type", "product")
+            .in("item_id", productChunk)
+            .in("location_id", locationChunk)
+            .order("id", { ascending: true }),
+        );
+
+        if (result.error) {
+          return {
+            data: null,
+            error: toSafeActionError(
+              result.error,
+              "Could not load product-wide stock totals.",
+            ),
+          };
+        }
+
+        totalRows.push(...result.data);
+      }
+    }
+
+    for (const row of totalRows) {
+      const key = `${row.item_id}:${row.location_id}`;
+      skuTotals.set(key, (skuTotals.get(key) ?? 0) + (row.on_hand - row.reserved));
+    }
+  } else {
+    for (const row of balances) {
+      const key = `${row.item_id}:${row.location_id}`;
+      skuTotals.set(key, (skuTotals.get(key) ?? 0) + (row.on_hand - row.reserved));
+    }
   }
 
   const term = search ? search.trim().toLowerCase() : "";

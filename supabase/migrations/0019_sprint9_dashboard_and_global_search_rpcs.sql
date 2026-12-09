@@ -34,6 +34,7 @@ create or replace function public.get_dashboard_summary(
 )
 returns jsonb
 language plpgsql
+stable
 security definer
 set search_path = public, pg_temp
 as $$
@@ -466,6 +467,7 @@ create or replace function public.global_search(
 )
 returns jsonb
 language plpgsql
+stable
 security definer
 set search_path = public, pg_temp
 as $$
@@ -654,7 +656,7 @@ begin
     ) g;
 
     select coalesce(
-      jsonb_agg(g.entry order by g.exact_rank desc, g.sort_date desc, g.sort_created desc, g.sort_id asc),
+      jsonb_agg(g.entry order by g.exact_rank desc, g.is_active desc, g.sort_date desc, g.sort_created desc, g.sort_id asc),
       '[]'::jsonb
     )
     into v_pos
@@ -666,10 +668,11 @@ begin
           'subtitle', coalesce(s.name, ''),
           'badge', po.status,
           'is_active', po.status <> 'cancelled',
-          'href', '/buying?q=' || po.po_number
+          'href', '/buying?view=orders&q=' || po.po_number
         ) as entry,
         case when lower(coalesce(po.po_number, '')) = lower(v_term) then 1 else 0 end
           as exact_rank,
+        po.status <> 'cancelled' as is_active,
         po.order_date as sort_date,
         po.created_at as sort_created,
         po.id as sort_id
@@ -678,12 +681,12 @@ begin
       where strpos(lower(coalesce(po.po_number, '')), lower(v_term)) > 0
          or strpos(lower(coalesce(s.name, '')), lower(v_term)) > 0
          or strpos(lower(coalesce(po.notes, '')), lower(v_term)) > 0
-      order by exact_rank desc, po.order_date desc, po.created_at desc, po.id asc
+      order by exact_rank desc, is_active desc, po.order_date desc, po.created_at desc, po.id asc
       limit v_limit
     ) g;
 
     select coalesce(
-      jsonb_agg(g.entry order by g.exact_rank desc, g.sort_date desc, g.sort_created desc, g.sort_id asc),
+      jsonb_agg(g.entry order by g.exact_rank desc, g.is_active desc, g.sort_date desc, g.sort_created desc, g.sort_id asc),
       '[]'::jsonb
     )
     into v_orders
@@ -699,6 +702,7 @@ begin
         ) as entry,
         case when lower(coalesce(o.order_number, '')) = lower(v_term) then 1 else 0 end
           as exact_rank,
+        o.status <> 'cancelled' as is_active,
         o.order_date as sort_date,
         o.created_at as sort_created,
         o.id as sort_id
@@ -710,7 +714,7 @@ begin
          or strpos(lower(coalesce(o.customer_name, '')), lower(v_term)) > 0
          or strpos(lower(coalesce(o.awb_number, '')), lower(v_term)) > 0
          or strpos(lower(coalesce(b.company_name, '')), lower(v_term)) > 0
-      order by exact_rank desc, o.order_date desc, o.created_at desc, o.id asc
+      order by exact_rank desc, is_active desc, o.order_date desc, o.created_at desc, o.id asc
       limit v_limit
     ) g;
 
