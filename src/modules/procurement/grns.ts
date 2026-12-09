@@ -41,6 +41,7 @@ import {
 } from "./schemas";
 import type {
   ActionResult,
+  GrnBatchSummary,
   GrnDetail,
   GrnDetailLine,
   GrnListItem,
@@ -1166,6 +1167,39 @@ export async function listGrns(filter: GrnFilter = {}): Promise<ActionResult<Grn
     Array.from(new Set(grns.map((grn) => grn.received_by))),
   );
 
+  // One chunked read for every batch referenced by this page's GRN lines, so
+  // the history table can render `batch_summary` with zero N+1 queries.
+  const grnBatchIds = Array.from(
+    new Set(
+      itemsResult.data
+        .map((item) => item.batch_id)
+        .filter((value): value is string => typeof value === "string"),
+    ),
+  );
+
+  const grnBatchesResult = await fetchAllPagesChunked<{
+    id: string;
+    batch_number: string;
+    expiry_date: string;
+  }>(grnBatchIds, (chunk) =>
+    supabase
+      .from("batches")
+      .select("id,batch_number,expiry_date")
+      .in("id", chunk)
+      .order("id", { ascending: true }),
+  );
+
+  if (grnBatchesResult.error) {
+    return {
+      data: null,
+      error: toSafeActionError(grnBatchesResult.error, "Could not load the GRN batches."),
+    };
+  }
+
+  const grnBatchById = new Map(
+    grnBatchesResult.data.map((batch) => [batch.id, batch] as const),
+  );
+
   const poById = new Map(
     (purchaseOrdersResult.data ?? []).map((order) => [order.id, order] as const),
   );
@@ -1173,6 +1207,34 @@ export async function listGrns(filter: GrnFilter = {}): Promise<ActionResult<Grn
   const rows: GrnListItem[] = grns.map((grn) => {
     const lines = itemsResult.data.filter((item) => item.grn_id === grn.id);
     const order = poById.get(grn.purchase_order_id);
+
+    const seenBatchIds = new Set<string>();
+    const batchSummary: GrnBatchSummary[] = [];
+
+    for (const line of lines) {
+      if (!line.batch_id || seenBatchIds.has(line.batch_id)) {
+        continue;
+      }
+
+      const batch = grnBatchById.get(line.batch_id);
+
+      if (!batch) {
+        continue;
+      }
+
+      seenBatchIds.add(line.batch_id);
+      batchSummary.push({
+        batch_id: batch.id,
+        batch_number: batch.batch_number,
+        expiry_date: batch.expiry_date,
+      });
+    }
+
+    batchSummary.sort(
+      (a, b) =>
+        (a.expiry_date < b.expiry_date ? -1 : a.expiry_date > b.expiry_date ? 1 : 0)
+        || a.batch_number.localeCompare(b.batch_number),
+    );
 
     return {
       id: grn.id,
@@ -1196,6 +1258,7 @@ export async function listGrns(filter: GrnFilter = {}): Promise<ActionResult<Grn
         (total, line) => total + line.packaging_wastage_qty,
         0,
       ),
+      batch_summary: batchSummary,
       created_at: grn.created_at,
     };
   });
@@ -1453,6 +1516,34 @@ export async function getGrnDetail(grnId: string): Promise<ActionResult<GrnDetai
     };
   });
 
+  const seenBatchIds = new Set<string>();
+  const batchSummary: GrnBatchSummary[] = [];
+
+  for (const line of lines) {
+    if (!line.batch_id || seenBatchIds.has(line.batch_id)) {
+      continue;
+    }
+
+    const batch = batchById.get(line.batch_id);
+
+    if (!batch) {
+      continue;
+    }
+
+    seenBatchIds.add(line.batch_id);
+    batchSummary.push({
+      batch_id: batch.id,
+      batch_number: batch.batch_number,
+      expiry_date: batch.expiry_date,
+    });
+  }
+
+  batchSummary.sort(
+    (a, b) =>
+      (a.expiry_date < b.expiry_date ? -1 : a.expiry_date > b.expiry_date ? 1 : 0)
+      || a.batch_number.localeCompare(b.batch_number),
+  );
+
   return {
     data: {
       id: grn.id,
@@ -1476,6 +1567,7 @@ export async function getGrnDetail(grnId: string): Promise<ActionResult<GrnDetai
         (total, line) => total + line.packaging_wastage_qty,
         0,
       ),
+      batch_summary: batchSummary,
       created_at: grn.created_at,
       items: lines,
       packaging_deductions: deductions,

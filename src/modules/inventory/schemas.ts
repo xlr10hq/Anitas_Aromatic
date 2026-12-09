@@ -122,7 +122,12 @@ export const finishedGoodsInventoryFilterSchema = z.object({
   location_type: inventoryLocationScopeSchema.optional(),
   product_type: z.enum(["single_product", "kit_only_item", "combo_kit"]).optional(),
   expiry_window: expiryWindowSchema.optional(),
+  /** Pre-cap filters: applied in SQL before the row window is built. */
+  product_id: uuidSchema.optional(),
+  batch_id: uuidSchema.optional(),
   only_in_stock: z.boolean().optional(),
+  /** Alias of `only_in_stock: true` (FEFO drawers ask for positive rows only). */
+  positive_only: z.boolean().optional(),
   low_stock_only: z.boolean().optional(),
   search: z.string().trim().max(200).optional(),
   limit: limitSchema,
@@ -351,6 +356,9 @@ export const stockAdjustmentFilterSchema = z.object({
   location_id: uuidSchema.optional(),
   reason_code: stockAdjustmentReasonSchema.optional(),
   item_type: itemTypeSchema.optional(),
+  /** Pre-cap filters: applied in SQL before `.range(start, end)`. */
+  product_id: uuidSchema.optional(),
+  batch_id: uuidSchema.optional(),
   search: z.string().trim().max(200).optional(),
   limit: limitSchema,
   offset: offsetSchema,

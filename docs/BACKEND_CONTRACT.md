@@ -12,7 +12,8 @@ Update this file before finishing every backend sprint.
 
 | # | Filename | Scope |
 | :--- | :--- | :--- |
-| **0018** | **`0018_sprint8_rls_and_claims_rpcs.sql`** | **Latest merged migration** — Distributor claims RLS (admin/editor read, viewer none, RPC-only writes), Sprint 7 forward fixes in `create_order_with_items()` / `dispatch_order()`, the distributor claim hook and admin-only `settle_distributor_claim()` |
+| **0019** | **`0019_sprint9_dashboard_and_global_search_rpcs.sql`** | **Latest merged migration** — read-only `get_dashboard_summary()` + `global_search()` (both `SECURITY DEFINER`, single round trip), and the backward-compatible `available_qty` enhancement on `_allocate_fefo_product()` / `get_fefo_suggested_batches()` |
+| 0018 | `0018_sprint8_rls_and_claims_rpcs.sql` | Distributor claims RLS (admin/editor read, viewer none, RPC-only writes), Sprint 7 forward fixes in `create_order_with_items()` / `dispatch_order()`, the distributor claim hook and admin-only `settle_distributor_claim()` |
 | 0017 | `0017_sprint8_distributor_claims_and_house_channel.sql` | `buyers.house_channel` (stable house D2C binding + protection trigger), `claim_status` enum, `claim_settlement_number_seq` / `generate_claim_settlement_number()`, `distributor_claim_settlements` (append-only), `distributor_claims` (guarded) |
 | 0016 | `0016_sprint7_rls_and_orders_rpcs.sql` | Orders RLS (read-only to admin/editor) + atomic `create_order_with_items()`, `cancel_order()`, `get_fefo_suggested_batches()` and `dispatch_order()` |
 | 0015 | `0015_sprint7_orders_and_channel_mappings.sql` | `order_channel` / `order_status` enums, `order_number_seq`, `channel_sku_mappings`, `orders`, `order_items`, immutable `order_dispatch_allocations`, dispatch delete guards, house D2C buyers |
@@ -31,7 +32,76 @@ Update this file before finishing every backend sprint.
 | 0002 | `0002_sprint0_rls_and_ledger_rpc.sql` | Core RLS, `get_my_role()`, `exec_stock_movement()` |
 | 0001 | `0001_sprint0_core_schema.sql` | Enums, users, storage_locations, batches, ledger, balances |
 
-**Next migration number: `0019`** (backend track only; never edit an already-merged migration).
+**Next migration number: `0020`** (Alpha v2; backend track only — never edit an already-merged migration).
+
+---
+
+## 1a. Alpha v1 Production Rollout Order (`0001` → `0019`)
+
+Apply the migrations **sequentially, exactly once, in this order** against
+`anita-aromatics-production` — and only after Anita signs off on
+`anita-aromatics-testing`. Never re-run a migration that is already recorded,
+never edit an already-merged file, and never use `db push --include-all` style
+shortcuts that reorder them.
+
+1. `0001_sprint0_core_schema.sql`
+2. `0002_sprint0_rls_and_ledger_rpc.sql`
+3. `0003_sprint1_suppliers_and_packaging.sql`
+4. `0004_sprint1_rls.sql`
+5. `0005_sprint2_products_and_kits.sql`
+6. `0006_sprint2_rls_and_security_hardening.sql`
+7. `0007_sprint3_buyers_offers_and_opening_stock.sql`
+8. `0008_sprint3_rls_and_opening_stock_rpc.sql`
+9. `0009_sprint4_procurement_and_transfers.sql`
+10. `0010_sprint4_rls_and_procurement_rpcs.sql`
+11. `0011_sprint5_grn_schema.sql`
+12. `0012_sprint5_rls_and_grn_rpc.sql`
+13. `0013_sprint6_inventory_assemblies_and_adjustments.sql`
+14. `0014_sprint6_rls_and_inventory_rpcs.sql`
+15. `0015_sprint7_orders_and_channel_mappings.sql`
+16. `0016_sprint7_rls_and_orders_rpcs.sql`
+17. `0017_sprint8_distributor_claims_and_house_channel.sql`
+18. `0018_sprint8_rls_and_claims_rpcs.sql`
+19. `0019_sprint9_dashboard_and_global_search_rpcs.sql`
+
+Every file is wrapped in `begin; … commit;`. Stop immediately on the first
+error — nothing after it should run.
+
+**Post-migration smoke check (production, after sign-off):**
+
+```sql
+-- 1. Every RPC exists with the expected signature.
+select proname, pg_get_function_identity_arguments(oid) as args
+from pg_proc
+where proname in ('get_dashboard_summary', 'global_search', 'get_fefo_suggested_batches')
+order by proname;
+
+-- 2. Grants: anon must have nothing, authenticated must be able to execute.
+select has_function_privilege('anon', 'public.get_dashboard_summary(integer)', 'execute') as anon_dashboard,
+       has_function_privilege('anon', 'public.global_search(text, integer)', 'execute') as anon_search,
+       has_function_privilege('authenticated', 'public.get_dashboard_summary(integer)', 'execute') as staff_dashboard,
+       has_function_privilege('authenticated', 'public.global_search(text, integer)', 'execute') as staff_search;
+
+-- 3. Signed in as a real admin, the dashboard and a literal SKU search answer.
+select public.get_dashboard_summary(30) -> 'inventory' ->> 'low_stock_products_count';
+select public.global_search('8906127050060(1)', 5) ->> 'total_count';
+
+-- 4. Signed in as a real viewer: staff blocks must be JSON null and the
+--    staff-only search groups must be empty arrays.
+select public.get_dashboard_summary(30) -> 'orders';
+select public.global_search('S9', 5) -> 'groups' -> 'suppliers';
+
+-- 5. FEFO previews now carry available_qty (admin/editor, pending order).
+select jsonb_path_query_first(
+  public.get_fefo_suggested_batches('<pending-order-uuid>'::uuid),
+  '$.lines[0].product_allocations[0].available_qty'
+);
+```
+
+Expected: four `true`/`false` privilege flags (`anon` false, `authenticated`
+true), a numeric low-stock count, a search `total_count`, JSON `null` for the
+viewer `orders` block, `[]` for the viewer suppliers group, and a numeric
+`available_qty`.
 
 ---
 
@@ -127,6 +197,8 @@ TypeScript aliases and Zod mirrors (`userRoleSchema`, `uuidSchema`, …) live in
 | `distributor_claim_settlements` | SELECT only (writes RPC-only) | SELECT only (writes RPC-only) | **No access** |
 
 RLS is the source of truth. Server actions add friendly pre-checks but never widen these rules.
+
+**Sprint 9 adds no tables and no policies.** `get_dashboard_summary()` and `global_search()` are read-only `SECURITY DEFINER` functions that enforce their own role split (see sections 5–6): viewers can read inventory KPIs and the products/packaging/locations search groups only, and every staff-only block/group is returned as JSON `null` / `[]` rather than being filtered client-side.
 
 ---
 
@@ -324,7 +396,7 @@ Payload types live in `src/modules/procurement/types.ts` (import them from the f
 - `GrnPreviewResult` — `{ purchase_order_id, po_number, po_type, po_status, supplier_id, supplier_name, delivery_location_id, delivery_location_name, factory_location_id, factory_location_name, next_status, items: GrnProjectedStockDelta[], packaging_deductions: GrnPackagingDeductionPreview[], has_shortage }`
 - `GrnProjectedStockDelta` — `purchase_order_item_id, item_type, item_id, item_code, item_name, destination_location_id, destination_location_name, current_on_hand, received_qty, projected_on_hand`
 - `GrnPackagingDeductionPreview` — `packaging_material_id, packaging_code, name, unit_of_measure, current_available, used_qty, wastage_qty, total_deduction, projected_remaining, shortage_qty, sufficient`
-- `GrnListItem` — `id, grn_number, purchase_order_id, po_number, po_type, supplier_id, supplier_name, delivery_location_id, delivery_location_name, received_date, supplier_invoice_number, notes, received_by, received_by_name, item_count, received_qty_total, damaged_qty_total, packaging_wastage_qty_total, created_at`
+- `GrnListItem` — `id, grn_number, purchase_order_id, po_number, po_type, supplier_id, supplier_name, delivery_location_id, delivery_location_name, received_date, supplier_invoice_number, notes, received_by, received_by_name, item_count, received_qty_total, damaged_qty_total, packaging_wastage_qty_total, batch_summary, created_at` — **0019:** `batch_summary` is `Array<{ batch_id, batch_number, expiry_date }>`, deduplicated per GRN and ordered `expiry_date asc, batch_number asc`, loaded from a single chunked `grn_items` + `batches` read (zero N+1)
 - `GrnDetailLine` — `id, purchase_order_item_id, item_type, item_id, item_code, item_name, unit_of_measure, batch_id, batch_number, mfg_date, expiry_date, batch_mrp, ordered_qty, po_received_qty, received_qty, damaged_qty, packaging_wastage_qty, unit_cost, created_at`
 - `GrnPackagingDeductionDetail` — `id, grn_id, factory_location_id, factory_location_name, packaging_material_id, packaging_code, name, unit_of_measure, used_qty, wastage_qty, total_deducted_qty, used_movement_id, wastage_movement_id, created_at`
 - `GrnDetail` — `GrnListItem & { items: GrnDetailLine[]; packaging_deductions: GrnPackagingDeductionDetail[] }`
@@ -380,7 +452,7 @@ getGrnDetail(grnId: string): Promise<ActionResult<GrnDetail>>                   
 - `listReceivablePurchaseOrders()` returns only `status in ('sent','partially_received')` POs, ordered newest first, with `remaining_qty = ordered_qty - received_qty` per line. Lines with `remaining_qty = 0` are dropped, and a PO with no remaining lines is omitted. `filter.status` is ignored. Lines whose product is a `combo_kit` in `pack_on_order` mode are excluded (they are assembled at dispatch, never purchased), so a PO with only such lines drops out of the list.
 - `previewGrnImpact()` is a **read-only** preview: it never writes. It returns the destination stock delta per PO line (`current_on_hand` summed across every batch at the delivery location → `projected_on_hand`), the projected PO `next_status` (`closed` when every line reaches `ordered_qty`, else `partially_received` when any line has receipts, else the current status), and — for `finished_goods` POs — the per-material factory packaging preview (`used_qty = (received + damaged) * qty_per_unit`, `wastage_qty = packaging_wastage_qty * qty_per_unit`, `current_available`, `projected_remaining`, `shortage_qty`, `sufficient`). A structurally invalid line (not on the PO / duplicate / over-receive) returns an `error` string.
 - `submitGrn()` validates with Zod, calls the `submit_grn` RPC and then reads the detail. Because the RPC commits the GRN, the action always returns `error: null` once the RPC succeeds: `{ grn_id, grn_number, po_status, detail, detail_error }`. A failed `getGrnDetail()` only populates `detail_error` — callers must **not** retry the submission (that would double-book stock).
-- `listGrns()` supports `purchase_order_id`, `supplier_id`, `po_type`, `search` (matches `grn_number`, `supplier_invoice_number`, supplier name and PO `po_number`), `limit` (1–500, default 50) and `offset`. Ordering is `received_date desc, created_at desc, id asc`. `po_type` expands to PO ids that are chunked (100 per request) and merged, so deep pages stay correct without exceeding the request-URL cap; the supplier/PO id sets used by `search` are capped at 50 matches each.
+- `listGrns()` supports `purchase_order_id`, `supplier_id`, `po_type`, `search` (matches `grn_number`, `supplier_invoice_number`, supplier name and PO `po_number`), `limit` (1–500, default 50) and `offset`. Ordering is `received_date desc, created_at desc, id asc`. `po_type` expands to PO ids that are chunked (100 per request) and merged, so deep pages stay correct without exceeding the request-URL cap; the supplier/PO id sets used by `search` are capped at 50 matches each. Every row also carries `batch_summary` (0019) resolved from one chunked `batches` read over the page's GRN lines.
 - `getGrnDetail()` returns the header plus line items (SKU/code, name, batch number, mfg/expiry, MRP, `ordered_qty`, cumulative `po_received_qty`, this GRN's `received_qty / damaged_qty / packaging_wastage_qty`, `unit_cost`) and the immutable `packaging_deductions` snapshot.
 
 `src/modules/procurement/schemas.ts` (Zod, all `.strict()` where applicable):
@@ -452,7 +524,7 @@ listDistributorInventory(filter?: DistributorInventoryFilter): Promise<ActionRes
 listStockMovements(filter?: StockMovementFilter): Promise<ActionResult<StockMovementListItem[]>>                        // admin, editor
 ```
 
-- `listFinishedGoodsInventory()` returns batch-wise product balances across Main Office (`main_office`) and distributor consignments (`distributor`) — never manufacturer factories. Filters: `location_id`, `location_type` (`'main_office' | 'distributor' | 'all'`), `product_type`, `expiry_window` (`'all' | 'expiring_60d' | 'expired'`), `only_in_stock` (default `true`), `low_stock_only`, `search` (SKU / name / batch number), `limit` (1–500, default 100) and `offset`. `sku_total_available` sums every batch of that product at that location **before** batch-level filters, and `low_stock = reorder_point > 0 && sku_total_available <= reorder_point`. Rows are sorted by location → product name → expiry → batch.
+- `listFinishedGoodsInventory()` returns batch-wise product balances across Main Office (`main_office`) and distributor consignments (`distributor`) — never manufacturer factories. Filters: `location_id`, `location_type` (`'main_office' | 'distributor' | 'all'`), `product_type`, `expiry_window` (`'all' | 'expiring_60d' | 'expired'`), **`product_id`, `batch_id`, `positive_only`** (0019), `only_in_stock` (default `true`), `low_stock_only`, `search` (SKU / name / batch number), `limit` (1–500, default 100) and `offset`. `product_id` / `batch_id` are applied as `.eq(...)` filters on `stock_balances` **before** any row window is built, so a FEFO drawer can never miss a row behind a cap; `positive_only: true` is treated exactly like `only_in_stock: true`. `sku_total_available` sums every batch of that product at that location **before** batch-level filters, and `low_stock = reorder_point > 0 && sku_total_available <= reorder_point`. Rows are sorted by location → product name → expiry → batch.
 - `listPackagingInventory()` returns packaging balances at Main Office and manufacturer factories (`location_type`: `'all' | 'main_office' | 'manufacturer'`) with the same live-balance maths. `supplier_id` / `supplier_name` come from `packaging_materials.default_supplier_id` and are `null` for viewers (suppliers are admin/editor-readable only). Filters: `location_type`, `location_id`, `category`, `only_in_stock`, `low_stock_only`, `search`, `limit`, `offset`.
 - `listDistributorInventory()` groups finished goods by distributor consignment location and resolves `buyer_id` / `buyer_name` from `buyers.linked_location_id` for admin/editor only. Viewers receive `null` buyer fields, and a `buyer_id` filter returns `[]` for viewers. Filters: `location_id`, `buyer_id`, `expiry_window`, `only_in_stock` (default `true`), `search`, `limit`, `offset`.
 - `listStockMovements()` is the paginated Stock Movement Ledger (admin/editor only; viewers are rejected with `"Admin or editor access required."`). Filters: `location_id`, `item_type`, `item_id`, `movement_type`, `date_from` / `date_to` (inclusive calendar days, UTC), `search` (item code/name, batch number, notes), `limit` (1–500, default 100), `offset`. Ordering is `created_at desc, id desc`; the rows are joined with location, item code/name, batch and actor name.
@@ -487,7 +559,7 @@ adjustStockManually(input: AdjustStockManuallyInput): Promise<ActionResult<Adjus
 listStockAdjustments(filter?: StockAdjustmentFilter): Promise<ActionResult<StockAdjustmentListItem[]>> // admin, editor
 ```
 
-`adjustStockManually()` calls `adjust_stock_manually()` and then reads the detail; like kit assembly it returns `error: null` once the RPC commits and reports a failed detail read through `detail_error`. `listStockAdjustments()` is the paginated Gate 3 adjustment / RTO inspection log (`location_id`, `reason_code`, `item_type`, `search` matching adjustment number / external reference / notes / item code or name, `limit` 1–500 default 50, `offset`), ordered `created_at desc, id desc`.
+`adjustStockManually()` calls `adjust_stock_manually()` and then reads the detail; like kit assembly it returns `error: null` once the RPC commits and reports a failed detail read through `detail_error`. `listStockAdjustments()` is the paginated Gate 3 adjustment / RTO inspection log (`location_id`, `reason_code`, `item_type`, **`product_id`, `batch_id`** (0019), `search` matching adjustment number / external reference / notes / item code or name, `limit` 1–500 default 50, `offset`), ordered `created_at desc, id desc`. `product_id` narrows with `.eq("item_type", "product").eq("item_id", product_id)` and `batch_id` with `.eq("batch_id", batch_id)`, both **before** `.range(start, end)`.
 
 `src/modules/inventory/schemas.ts` (Zod, all `.strict()` where applicable):
 
@@ -502,7 +574,7 @@ sanitizeSearch(value: string): string
 inventoryLocationScopeSchema                                // 'main_office' | 'distributor' | 'all'
 packagingLocationScopeSchema                                // 'all' | 'main_office' | 'manufacturer'
 expiryWindowSchema                                          // 'all' | 'expiring_60d' | 'expired'
-finishedGoodsInventoryFilterSchema                          // { location_id?; location_type?; product_type?; expiry_window?; only_in_stock?; low_stock_only?; search? (≤200); limit?; offset? }
+finishedGoodsInventoryFilterSchema                          // { location_id?; location_type?; product_type?; expiry_window?; product_id?; batch_id?; only_in_stock?; positive_only?; low_stock_only?; search? (≤200); limit?; offset? }
 packagingInventoryFilterSchema                              // { location_type?; location_id?; category?; only_in_stock?; low_stock_only?; search?; limit?; offset? }
 distributorInventoryFilterSchema                            // { location_id?; buyer_id?; expiry_window?; only_in_stock?; search?; limit?; offset? }
 stockMovementFilterSchema                                   // { location_id?; item_type?; item_id?; movement_type?; date_from?; date_to?; search?; limit?; offset? }
@@ -513,7 +585,7 @@ kitComponentBatchInputSchema                                // { component_produ
 assemblePrepackedKitsSchema                                 // { kit_product_id; location_id; quantity: int > 0; kit_batch_number: 1–120; mfg_date: date; batch_mrp?: finite 2-dp > 0 | null; component_batches: ≥1 unique (component, batch); notes? }
 kitAssemblyFilterSchema                                     // { kit_product_id?; location_id?; search?; limit?; offset? }
 adjustStockManuallySchema                                   // { location_id; item_type; item_id; batch_id?: uuid|null; reason_code: StockAdjustmentReason; quantity: int > 0; notes: 1–2000 (trimmed); external_reference?: string ≤120 | null } — product needs a batch, packaging forbids one, RTO reasons are product-only
-stockAdjustmentFilterSchema                                 // { location_id?; reason_code?; item_type?; search?; limit?; offset? }
+stockAdjustmentFilterSchema                                 // { location_id?; reason_code?; item_type?; product_id?; batch_id?; search?; limit?; offset? }
 formatZodError(error: ZodError): string
 ```
 
@@ -542,7 +614,7 @@ Payload types live in `src/modules/orders/types.ts` (import them from the fronte
 
 - `ActionResult<T>` — `{ data: T | null; error: string | null }`
 - `ImportableOrderChannel` — `'rupyz' | 'shopify' | 'amazon' | 'flipkart'`
-- `OrderListItem` — `id, order_number, channel, external_order_id, external_shipment_id, buyer_id, buyer_name, buyer_type, fulfilled_from_location_id, location_name, order_date, status, buyer_discount_pct, customer_name, shipping_city, awb_number, notes, gross_amount, discount_amount, net_amount, item_count, total_quantity, created_by, created_by_name, dispatched_at, cancelled_at, created_at, updated_at`
+- `OrderListItem` — `id, order_number, channel, external_order_id, external_shipment_id, buyer_id, buyer_name, buyer_type, fulfilled_from_location_id, location_name, order_date, status, buyer_discount_pct, customer_name, shipping_city, awb_number, notes, gross_amount, discount_amount, net_amount, item_count, billed_quantity_total, free_quantity_total, total_quantity, created_by, created_by_name, dispatched_at, cancelled_at, created_at, updated_at` (**0019:** `billed_quantity_total` / `free_quantity_total` expose the billed-vs-free split alongside `total_quantity`)
 - `OrderBuyerSummary` — `id, company_name, buyer_type, base_discount_pct, payment_terms, gstin, city, state, contact_person, phone, email, linked_location_id`
 - `OrderLocationSummary` — `id, name, location_type`
 - `OrderDetailLine` — `id, product_id, sku_code, product_name, product_type, kit_packing_mode, applied_offer_id, applied_offer_title, billed_quantity, free_quantity, total_quantity, unit_mrp, base_discount_pct, extra_discount_pct, final_discount_pct, line_gross, line_discount, line_net, created_at`
@@ -556,7 +628,7 @@ Payload types live in `src/modules/orders/types.ts` (import them from the fronte
 - `OrderPricingPreview` — `{ buyer_id, buyer_name, buyer_type, base_discount_pct, order_date, lines, totals: { billed_quantity, free_quantity, gross_amount, discount_amount, net_amount } }`
 - `CreateOrderInput` — `{ channel, buyer_id, fulfilled_from_location_id, order_date?, external_order_id?, external_shipment_id?, customer_name?, shipping_city?, awb_number?, notes?, items }`
 - `CreateOrderResult` — `{ order_id, order_number, detail, detail_error }` (the order is committed once the RPC returns; a failed detail read only populates `detail_error`)
-- `OrderFefoBatchAllocation` — `product_id, sku_code, product_name, batch_id, batch_number, expiry_date, batch_mrp, quantity`
+- `OrderFefoBatchAllocation` — `product_id, sku_code, product_name, batch_id, batch_number, expiry_date, batch_mrp, available_qty, quantity` (**0019:** `available_qty` is the stock on that batch *before* the FEFO pick)
 - `OrderFefoSuggestionLine` — `order_item_id, product_id, sku_code, product_name, product_type, kit_packing_mode, billed_quantity, free_quantity, total_quantity, unit_mrp, product_allocations, shortage_qty, can_fulfil`
 - `OrderFefoPackagingRequirement` — `order_item_id, product_id, packaging_material_id, packaging_code, name, required_qty, available_qty, shortage_qty, sufficient`
 - `OrderFefoSuggestion` — `{ order_id, order_number, fulfilled_from_location_id, can_dispatch, lines, packaging_requirements }`
@@ -584,9 +656,9 @@ createOrder(input: CreateOrderInput): Promise<ActionResult<CreateOrderResult>>  
 cancelOrder(orderId: string, reason: string): Promise<ActionResult<OrderDetail>>       // admin, editor
 ```
 
-- `listOrders()` filters by `channel`, `status`, `buyer_id`, `fulfilled_from_location_id`, `date_from`, `date_to` (exclusive next-UTC-day upper bound), `search` (matches `order_number`, `external_order_id`, `external_shipment_id`, `customer_name`, `awb_number` and buyer `company_name`), `limit` (1–500, default 50) and `offset`. Ordering is `order_date desc, created_at desc, id desc`. Buyer/name searches resolve **all** matching buyer ids with `fetchAllPages` (never a 50-id `SEARCH_ID_LIMIT` truncation), chunk id filters with `chunkArray(ids, 100)` and merge bounded branches before paging. `item_count` / `total_quantity` are aggregated from `order_items` with paged reads.
-- `getOrderDetail()` returns the header, buyer & location metadata, lines (with SKU, name, product type, kit packing mode and applied offer title) and the immutable dispatch allocation snapshot joined with product/packaging codes and batch details.
-- `previewOrderPricing()` is **read-only**. It returns the buyer's `base_discount_pct`, every active eligible offer per line on `order_date`, auto-calculated `free_quantity` from the best applicable `buy_x_get_y` offer, `extra_discount_pct` from the best applicable `extra_discount` offer, `final_discount_pct`, per-line gross/discount/net and header totals. An explicit `applied_offer_id` must be active, in-window and compatible with the product + buyer type.
+- `listOrders()` filters by `channel`, `status`, `buyer_id`, `fulfilled_from_location_id`, `date_from`, `date_to` (exclusive next-UTC-day upper bound), `search` (matches `order_number`, `external_order_id`, `external_shipment_id`, `customer_name`, `awb_number` and buyer `company_name`), `limit` (1–500, default 50) and `offset`. Ordering is `order_date desc, created_at desc, id desc`. Buyer/name searches resolve **all** matching buyer ids with `fetchAllPages` (never a 50-id `SEARCH_ID_LIMIT` truncation), chunk id filters with `chunkArray(ids, 100)` and merge bounded branches before paging. `item_count`, `billed_quantity_total`, `free_quantity_total` and `total_quantity` are aggregated from `order_items` with paged reads (0019).
+- `getOrderDetail()` returns the header, buyer & location metadata, lines (with SKU, name, product type, kit packing mode and applied offer title) and the immutable dispatch allocation snapshot joined with product/packaging codes and batch details. Its `OrderListItem` fields carry the same billed/free/`total_quantity` split, computed from the lines.
+- `previewOrderPricing()` is **read-only**. It returns the buyer's `base_discount_pct`, every active eligible offer per line on `order_date`, auto-calculated `free_quantity` from the best applicable `buy_x_get_y` offer, `extra_discount_pct` from the best applicable `extra_discount` offer, `final_discount_pct`, per-line gross/discount/net and header totals. An explicit `applied_offer_id` must be active, in-window and compatible with the product + buyer type. **0019:** every line and header total is computed with exact scaled `BigInt` decimal arithmetic (half away from zero, 2dp) instead of JS floats, so the preview matches the PostgreSQL `order_items` generated columns to the exact paisa (`₹0.00` drift) for values such as `4.26 × 3`. Totals are accumulated in integer hundredths and only converted back at the end.
 - `createOrder()` calls `create_order_with_items()` and then reads the detail. Because the order is committed once the RPC returns, it always returns `error: null` with `{ order_id, order_number, detail, detail_error }`; callers must **not** retry when `detail` is `null`. Omitted `free_quantity` / `extra_discount_pct` are sent as `null` so the RPC derives the applied offer's benefit exactly like `previewOrderPricing()`; an explicit `0` is still an intentional override.
 - `cancelOrder()` calls `cancel_order()` and returns the updated `OrderDetail`.
 
@@ -749,6 +821,87 @@ requireDistributorsRole(client: DistributorsClient, allowedRoles: readonly UserR
 - Opposing variances are intentionally preserved as two separate claim rows; the settlement nets them (`net_variance_amount = 0.00` is a valid outcome).
 - `settle_distributor_claim()` normalizes the month, locks the distributor `FOR SHARE` and every pending claim in `id` order `FOR UPDATE`, records the append-only settlement header and stamps the claims in one transaction. A second call for the same month raises `No pending distributor claims found for this distributor and month` (`22023`).
 
+### `src/modules/dashboard/` (Sprint 9)
+
+Payload types live in `src/modules/dashboard/types.ts` (import them from the frontend without pulling server code):
+
+- `ActionResult<T>` — `{ data: T | null; error: string | null }`
+- `DashboardExpiryBucket` — `'expired' | 'expiring_60d' | 'expiring_90d'`
+- `DashboardExpiringBatch` — `batch_id, batch_number, product_id, sku_code, product_name, location_id, location_name, location_type, expiry_date, days_to_expiry, expiry_bucket, available`
+- `DashboardInventoryKpis` — `low_stock_products_count, low_stock_packaging_count, out_of_stock_products_count, expiring_60d_count, expiring_90d_count, expired_in_stock_count, expiring_batches[]`
+- `DashboardProcurementKpis` — `draft_pos_count, open_pos_count, receivable_pos_count, open_po_value`
+- `DashboardChannelBreakdown` — `channel, order_count, net_revenue`
+- `DashboardDailyTrendPoint` — `date, dispatched_orders, net_revenue, b2b_revenue, marketplace_revenue`
+- `DashboardOrderKpis` — `pending_dispatch_count, dispatched_today_count, dispatched_period_count, dispatched_period_net_revenue, dispatched_period_units, by_channel[], daily_trend[]`
+- `DashboardB2bAndClaimsKpis` — `b2b_overdue_count, b2b_due_soon_count, current_claim_month (YYYY-MM), pending_claims_count, pending_claims_net_variance, all_open_claims_count, all_open_claims_net_variance`
+- `DashboardSummary` — `{ as_of_date, trend_days, role, inventory, procurement: …|null, orders: …|null, b2b_and_claims: …|null }`
+
+`src/modules/dashboard/summary.ts`
+
+```ts
+getDashboardSummary(filter?: DashboardSummaryFilter): Promise<ActionResult<DashboardSummary>> // admin, editor, viewer
+```
+
+- One RPC call (`get_dashboard_summary({ p_days })`) returns the whole payload snapshot-consistently. `as_of_date`, `trend_days` and `role` echo what the database used.
+- `inventory` is returned to **admin, editor and viewer** and never contains a supplier or buyer name — it is safe to render for a viewer.
+- `procurement`, `orders` and `b2b_and_claims` are JSON **`null`** for `viewer` (never an empty object). Treat `null` as "not permitted", not as "no data".
+- The RPC authorises the session itself: an inactive/missing staff profile raises `42501` (`"You do not have permission to perform this action."` after `toSafeActionError()`); `p_days` outside `1–365` raises `22023`.
+- `low_stock_products_count` / `low_stock_packaging_count` use the same Main Office + released-PO incoming rule as `getReorderQueue()` and exclude pack-on-order kits. `out_of_stock_products_count` uses `available <= 0` (a missing balance counts as 0). Expiry counts are product batches with `available > 0` at active locations.
+- `dispatched_today_count` / the trend series use the **IST** dispatch date; `daily_trend` is a continuous `generate_series` of exactly `p_days` rows (`date` ascending) so quiet days emit `0` rather than disappearing. `b2b_revenue` = `in_house + rupyz + distributor_direct`; `marketplace_revenue` = `shopify + amazon + flipkart`.
+- B2B counts use the Sprint 8 buckets over **active** `distributor` / `wholesale_retailer` / `salon` buyers with `house_channel is null` and a non-null `last_order_date`, so house D2C accounts can never leak in. `pending_claims_*` is the current IST month; `all_open_claims_*` spans every month so earlier unsettled months stay visible.
+
+`src/modules/dashboard/schemas.ts` (Zod):
+
+```ts
+dashboardSummaryFilterSchema   // { trend_days?: int 1–365, default 30 }
+formatZodError(error: ZodError): string
+```
+
+Types exported by the schemas file: `DashboardSummaryFilter` (input, `trend_days` optional), `DashboardSummaryFilterParsed`.
+
+### `src/modules/search/` (Sprint 9)
+
+Payload types live in `src/modules/search/types.ts`:
+
+- `ActionResult<T>` — `{ data: T | null; error: string | null }`
+- `GlobalSearchGroupKey` — `'products' | 'packaging' | 'locations' | 'suppliers' | 'buyers' | 'purchase_orders' | 'orders' | 'grns'`
+- `GlobalSearchResultItem` — `id, title, subtitle, badge, is_active, href` (`badge` is the enum value to render as a pill; `href` is a ready-to-navigate path)
+- `GlobalSearchGroups` — one `GlobalSearchResultItem[]` per group key
+- `GlobalSearchResult` — `{ query, role: UserRole | null, groups, total_count }`
+- `emptyGlobalSearchGroups()` / `emptyGlobalSearchResult(query?)` — fresh zero-hit shapes
+
+`src/modules/search/global-search.ts`
+
+```ts
+globalSearch(input: GlobalSearchInput): Promise<ActionResult<GlobalSearchResult>> // admin, editor, viewer
+```
+
+- Matching is a **literal case-insensitive substring** (`strpos(lower(col), lower(term)) > 0`) inside `global_search()`. There are no `LIKE`/`ILIKE` wildcards anywhere, so `(`, `)`, `*`, `%`, `_` and `,` match themselves — `8906127050060(1)` always finds the exact SKU.
+- **Empty / whitespace-only query:** returns `error: null` with `{ query: "", role: null, groups: {} (all empty), total_count: 0 }` and performs **no** database round trip. Any other invalid input (blank after trim is handled above; `>120` chars or `limit_per_group` outside `1–20`) returns a Zod message via `formatZodError()`.
+- `limit_per_group` defaults to 5 and caps each group independently; `total_count` is the sum of the eight group lengths.
+- **Viewer:** `products`, `packaging` and `locations` are searched; `suppliers`, `buyers`, `purchase_orders`, `orders` and `grns` are always `[]`, even when matching rows exist.
+- Each group is ordered deterministically: exact code/number match first, then active rows, then alphabetical (PO/order/GRN groups use newest first) with `id asc` as the final tie-breaker.
+- Suppliers match `name`, `gstin` and **`contact_name`** (the real `suppliers` column — there is no `contact_person` on that table). Buyers match `company_name`, `gstin`, `contact_person`, `phone` and `city`. PO/order/GRN links already carry the term (`/buying?q=…`, `/orders?q=…`, `/buying?view=grns&gq=…`).
+
+`src/modules/search/schemas.ts` (Zod):
+
+```ts
+globalSearchInputSchema   // { query: trimmed string 1–120; limit_per_group?: int 1–20, default 5 }
+formatZodError(error: ZodError): string
+```
+
+Types exported by the schemas file: `GlobalSearchInput` (input, `limit_per_group` optional), `GlobalSearchParsedInput`.
+
+### Behaviour notes (Sprint 9 — Alpha v1 frontend requests resolved)
+
+Four outstanding frontend requests plus the FEFO preview are resolved without breaking any existing shape:
+
+1. **`OrderListItem` billed/free split** — `billed_quantity_total` and `free_quantity_total` are new sibling fields of `item_count` and `total_quantity` (which is still `billed + free`). No existing consumer changes.
+2. **Exact decimal preview rounding** — `previewOrderPricing()` now uses scaled `BigInt` hundredths with half-away-from-zero rounding, matching PostgreSQL `round(numeric, 2)`. `line_gross`, `line_discount`, `line_net` and the header totals match the stored `order_items` generated columns to the exact paisa.
+3. **Pre-cap inventory & adjustment filters** — `listFinishedGoodsInventory({ product_id, batch_id, positive_only })` and `listStockAdjustments({ product_id, batch_id })` filter in SQL before any page window, so a drawer can load "this product / this batch" history completely.
+4. **`GrnListItem.batch_summary`** — deduplicated, expiry-ordered `{ batch_id, batch_number, expiry_date }` per GRN for the GRN History table, resolved in one chunked read (no N+1).
+5. **`OrderFefoBatchAllocation.available_qty`** — the FEFO preview now returns each allocated batch's pre-deduction availability, so `FefoDispatchDrawer` no longer needs a capped 500-row `stock_balances` lookup.
+
 ---
 
 ## 6. Postgres RPCs
@@ -776,14 +929,16 @@ requireDistributorsRole(client: DistributorsClient, allowedRoles: readonly UserR
 | `generate_kit_assembly_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `KIT-YYYY-NNNN` from `public.kit_assembly_number_seq`, padded to at least 4 digits and never truncated. |
 | `generate_stock_adjustment_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `ADJ-YYYY-NNNN` from `public.stock_adjustment_number_seq`, padded to at least 4 digits and never truncated. |
 | `generate_order_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`) | Produces `ORD-YYYY-NNNN` from `public.order_number_seq`, padded to at least 4 digits and never truncated. Only the `orders.order_number` default calls it. |
-| `_allocate_fefo_product` | `(p_product_id uuid, p_location_id uuid, p_required int, p_remaining jsonb)` → `jsonb` | internal only (`REVOKE ALL` from `public`, `anon`, `authenticated`) | Private FEFO picker used by the preview + dispatch RPCs. Walks non-expired batches (`expiry_date asc, batch_id asc`), honours a shared running `remaining` map and returns `{ remaining, allocations, shortage }`. |
+| `_allocate_fefo_product` | `(p_product_id uuid, p_location_id uuid, p_required int, p_remaining jsonb)` → `jsonb` | internal only (`REVOKE ALL` from `public`, `anon`, `authenticated`) | Private FEFO picker used by the preview + dispatch RPCs. Walks non-expired batches (`expiry_date asc, batch_id asc`), honours a shared running `remaining` map and returns `{ remaining, allocations, shortage }`; every allocation object includes `batch_id`, `batch_number`, `expiry_date`, `batch_mrp`, `available_qty` (pre-deduction availability, added in 0019) and `quantity`. |
 | `_allocate_fefo_packaging` | `(p_packaging_material_id uuid, p_location_id uuid, p_required int, p_remaining jsonb)` → `jsonb` | internal only (`REVOKE ALL` from `public`, `anon`, `authenticated`) | Private pack-on-order packaging picker. Returns `{ remaining, quantity, shortage, available }` against the shared running map. |
 | `create_order_with_items` | `(p_channel order_channel, p_buyer_id uuid, p_fulfilled_from_location_id uuid, p_order_date date default current_date, p_external_order_id text?, p_external_shipment_id text?, p_customer_name text?, p_shipping_city text?, p_awb_number text?, p_notes text?, p_items jsonb default '[]')` → table `(order_id, order_number)` | `admin`, `editor` | Validates channel ↔ buyer/location compatibility, a non-empty item array, active/sellable products, positive integer quantities, finite 2-dp `unit_mrp` (rejecting `NaN` / `Infinity` / `-Infinity`), optional active/in-window offers and finite 0–100 discounts (`final_discount_pct` defaults to `least(100, buyer.base_discount_pct + extra_discount_pct)`), then inserts the header + lines atomically and persists header totals from the generated line columns. **0018:** when a line carries `applied_offer_id` and omits / nulls `free_quantity`, a `buy_x_get_y` offer books `(billed / buy_quantity) * get_free_quantity` (integer division, matching `Math.floor(billed / buy) * free`), otherwise `0`; when it omits / nulls `extra_discount_pct`, an `extra_discount` offer books the offer percentage, otherwise `0`. An explicitly supplied `0` is always preserved as an override. |
 | `cancel_order` | `(p_order_id uuid, p_reason text)` → `orders` | `admin`, `editor` | Locks the order `FOR UPDATE`, requires `status = 'pending'` and a non-empty trimmed reason, then stamps `cancelled_by` / `cancelled_at` / `cancellation_reason`. Dispatched and cancelled orders cannot be cancelled. |
-| `get_fefo_suggested_batches` | `(p_order_id uuid)` → `jsonb` | `admin`, `editor` (viewer `42501`) | Read-only FEFO preview for a pending order. Returns `{ order_id, order_number, fulfilled_from_location_id, can_dispatch, lines, packaging_requirements }`. For `pack_on_order` kits it expands `kit_components` (`qty_per_kit * total_quantity`) and `product_packaging_links` (`qty_per_unit * total_quantity`); every line shares one running availability map so nothing is double-counted. Missing order → `23503`, non-pending → `22023`. |
+| `get_fefo_suggested_batches` | `(p_order_id uuid)` → `jsonb` | `admin`, `editor` (viewer `42501`) | Read-only FEFO preview for a pending order. Returns `{ order_id, order_number, fulfilled_from_location_id, can_dispatch, lines, packaging_requirements }`. For `pack_on_order` kits it expands `kit_components` (`qty_per_kit * total_quantity`) and `product_packaging_links` (`qty_per_unit * total_quantity`); every line shares one running availability map so nothing is double-counted. Every `product_allocations[]` entry carries `available_qty` — the stock on that batch **before** the pick (0019). Missing order → `23503`, non-pending → `22023`. |
 | `dispatch_order` | `(p_order_id uuid, p_allocations jsonb default null, p_awb_number text?, p_notes text?)` → table `(order_id, order_number, dispatched_at)` | `admin`, `editor` | One atomic transaction: lock the order `FOR UPDATE` and require `pending`; verify an active dispatch location; lock the buyer `FOR UPDATE`; snapshot every order line (locking products **`FOR SHARE`** and storing each line's `product_type` / `is_pack_on_order` in a local JSONB snapshot), pack-on-order component and packaging slot; `pg_advisory_xact_lock(hashtext('stock:<item_id>:<location_id>'))` every distinct slot in deterministic `(item_type, item_id)` order; resolve auto-FEFO or validated manual allocations (unique item/product/batch, positive integers, batch belongs to product and is not expired, standard line sums equal `total_quantity`, every pack-on-order component sums to `qty_per_kit * total_quantity` and no stray products); **auto-FEFO only:** lock every distinct selected batch `FOR SHARE` in `id asc` order, revalidate `batch.product_id` and `expiry_date >= current_date` (`'Selected batch % expired before dispatch; retry dispatch'`, `22023`) and rebuild the allocations with the **locked** `batch_mrp`; post `dispatch` / `packaging_used` movements and insert the immutable `order_dispatch_allocations` snapshot; re-price B2B non-pack-on-order lines from the locked batch MRP using the same line snapshot; recompute header totals; **distributor buyers only:** insert a `pending` `distributor_claims` row per non-zero-variance line for the IST dispatch month, priced against the distributor's **current `buyers.base_discount_pct` at dispatch** (not the booked `order_items.base_discount_pct`); set `dispatched_by/at` (+ optional AWB/notes); update buyer reorder tracking (`d2c` → `next_reorder_due_date = null`, B2B → `+30` days). A shortage raises `P0001` and rolls everything back. |
 | `generate_claim_settlement_number` | `()` → `text` | internal only (`REVOKE ALL` from `public`, `anon`, `authenticated`) | Produces `CLM-YYYY-NNNN` from `public.claim_settlement_number_seq`, padded to at least 4 digits and never truncated. Only the `distributor_claim_settlements.settlement_number` default calls it; API roles cannot mint a number directly, and `settle_distributor_claim()` still evaluates the default because it is `SECURITY DEFINER`. |
 | `settle_distributor_claim` | `(p_buyer_id uuid, p_claim_month date, p_payment_reference text, p_notes text default null)` → table `(settlement_id, settlement_number, settled_claim_count, net_variance_amount, settled_at)` | `admin` only (`editor` / `viewer` / inactive → `42501`) | Locks the buyer `FOR SHARE` and requires `buyer_type = 'distributor'` (`22023`); requires a non-null month and a trimmed, non-empty `payment_reference` ≤160 characters (`22023`); normalizes the month with `date_trunc('month', …)`; locks every `(buyer_id, claim_month, status = 'pending')` claim in `id` order `FOR UPDATE`; raises `No pending distributor claims found for this distributor and month` (`22023`) when none match; inserts the append-only settlement header (`CLM-YYYY-NNNN`, `claim_count`, signed `net_variance_amount`) and stamps every locked claim `settled` with the settlement id, actor, `settled_at`, trimmed payment reference and optional notes. |
+| `get_dashboard_summary` | `(p_days integer default 30)` → `jsonb` | `admin`, `editor`, `viewer` (inventory only); inactive/anon → `42501` | **0019.** One read-only `SECURITY DEFINER` document, `SET search_path = public, pg_temp`, `REVOKE ALL` from `public`/`anon`, `GRANT EXECUTE` to `authenticated`. Anchors on the **IST** calendar date, then returns `{ as_of_date, trend_days, role, inventory, procurement, orders, b2b_and_claims }`. `inventory` (all three roles) contains low-stock product/packaging counts (Main Office availability + released-PO incoming, reorder point > 0, pack-on-order kits excluded), out-of-stock products, 60d/90d/expired in-stock batch counts and up to 20 soonest-expiring batches with `days_to_expiry` + `expiry_bucket`. `procurement`, `orders` and `b2b_and_claims` are JSON **`null`** for viewers; for staff they cover draft/open/receivable POs + open PO value, pending/today/period dispatches + period revenue/units + channel split + a continuous `daily_trend` of exactly `p_days` rows, the Sprint 8 B2B overdue/due-soon buckets (house D2C excluded) and the current-month plus all-open distributor claim totals. `p_days` outside `1–365` → `22023`. |
+| `global_search` | `(p_query text, p_limit_per_group integer default 5)` → `jsonb` | `admin`, `editor`, `viewer` (products/packaging/locations only); inactive/anon → `42501` | **0019.** Read-only `SECURITY DEFINER`, `REVOKE ALL` from `public`/`anon`, `GRANT EXECUTE` to `authenticated`. Trims and strips ASCII control characters (POSIX `[[:cntrl:]]`), requires `1–120` characters and `p_limit_per_group` `1–20` (both `22023`). Matches with a literal case-insensitive `strpos(lower(col), lower(term)) > 0` — no wildcard or escaping, so real SKUs such as `8906127050060(1)` match exactly. Returns `{ query, role, groups: { products, packaging, locations, suppliers, buyers, purchase_orders, orders, grns }, total_count }`, each group capped at `p_limit_per_group` and ordered exact-match → active → alphabetical/newest → `id asc`. Viewers always receive `[]` for the five staff-only groups. |
 
 Triggers enforcing invariants: `on_auth_user_created`, `suppliers_sync_manufacturer_location`, `stock_movements_append_only`, `grn_records_append_only` (`goods_receipt_notes`, `grn_items`, `grn_packaging_deductions`), `inventory_audit_records_append_only` (`kit_assemblies`, `kit_assembly_consumptions`, `stock_adjustments`), `order_dispatch_allocations_append_only`, `distributor_claim_settlements_append_only`, `distributor_claims_prevent_delete`, `distributor_claims_guard_update`, `buyers_protect_house_channel`, `products_validate`, `kit_components_validate`, `users_protect_last_admin`, `products_prevent_delete_with_stock`, `packaging_materials_prevent_delete_with_stock`, `products_prevent_delete_referenced_by_po`, `packaging_materials_prevent_delete_referenced_by_po`, `products_prevent_delete_referenced_by_inventory_audit`, `packaging_materials_prevent_delete_referenced_by_inventory_audit`, `packaging_materials_prevent_delete_referenced_by_dispatch`, `channel_sku_mappings_validate`, `orders_prevent_delete`, `order_items_prevent_delete`, `buyers_sync_distributor_location`, `buyers_prevent_delete_with_stock`, `buyers_cleanup_deleted_location`, `buyers_set_updated_at`, `offers_set_updated_at`, `purchase_orders_validate`, `purchase_orders_validate_delete`, `purchase_order_items_validate`, `purchase_order_items_recalculate_totals`, `orders_set_updated_at`, `order_items_set_updated_at`, `distributor_claims_set_updated_at`, `set_updated_at`.
 
@@ -891,3 +1046,19 @@ Totals (`subtotal_amount`, `tax_amount`, `round_off_amount`, `total_amount`) are
 - **Settlement audit log:** use `listDistributorSettlements({ buyer_id?, claim_month?, limit, offset })`, newest month first, with the settling user's `full_name`.
 - **B2B 30-Day Reorder Tracker:** call `getB2bReorderTracker({ buyer_type?, bucket?, area_beat?, search?, limit, offset })`. `as_of_date` is the current IST date; `counts` covers overdue / due soon / on track / never ordered; buyers are already sorted by urgency (most overdue first → soonest due → on track → never ordered) and carry `days_since_last_order`, `days_until_due` (negative = overdue), the `bucket`, and the latest dispatched order (`last_order_id`, `last_order_number`, `last_order_net_amount`). D2C / marketplace house accounts are excluded by design.
 - **Status pill thresholds:** overdue (red) / due soon (amber, ≤7 days) / on track (emerald) / never ordered (muted). `viewer` cannot call any Sprint 8 action (`Admin or editor access required.`) or read either claim table.
+
+**Sprint 9 (executive dashboard, `Cmd+K` global search, Alpha v1 polish)**
+
+- **Dashboard screen:** call `getDashboardSummary({ trend_days })` once per load — it is a single snapshot-consistent RPC, not a fan-out. `trend_days` defaults to 30 and is validated `1–365`. Render `as_of_date` (IST) as the "as of" caption.
+- **`null` means not permitted:** `viewer` receives a real `inventory` block but `procurement`, `orders` and `b2b_and_claims` are JSON `null`. Check `summary.procurement === null` and hide those cards instead of treating them as zeros. `summary.role` echoes the resolved role.
+- **Inventory cards:** `low_stock_products_count`, `low_stock_packaging_count`, `out_of_stock_products_count`, `expiring_60d_count`, `expiring_90d_count`, `expired_in_stock_count` and `expiring_batches` (≤20, soonest first, each with `days_to_expiry` and `expiry_bucket`). This block never contains a supplier or buyer name, so it is safe for viewers.
+- **Order cards:** `pending_dispatch_count`, `dispatched_today_count`, `dispatched_period_count`, `dispatched_period_net_revenue`, `dispatched_period_units`, `by_channel` (already sorted by revenue) and `daily_trend`. `daily_trend` always has exactly `trend_days` rows — one per calendar day, oldest first — so charts can render zero days directly without gap-filling. `b2b_revenue` + `marketplace_revenue` are subsets of `net_revenue`.
+- **B2B & claims cards:** `b2b_overdue_count` / `b2b_due_soon_count` reuse the Sprint 8 tracker thresholds and exclude house D2C accounts. `pending_claims_*` is `current_claim_month`; `all_open_claims_*` spans every month, so show an "earlier months still open" hint when `all_open_claims_count > pending_claims_count`.
+- **`Cmd+K` palette:** call `globalSearch({ query, limit_per_group })` after a short debounce (the RPC caps each group at `limit_per_group`, default 5, max 20). `groups` is always present with all eight keys. For a viewer, the five staff-only groups are always `[]` — hide those sections rather than showing "no results".
+- **Empty query is not an error:** `globalSearch()` with a blank/whitespace query returns `error: null` and a zero-hit result (`query: ""`, `role: null`, all groups `[]`, `total_count: 0`) without hitting the database. Do not show an error toast for an empty input.
+- **Literal matching:** the palette can pass the operator's typed text verbatim (including `(` `)` `*` `%` `_` `,`); `8906127050060(1)` matches its SKU exactly. Navigate with `item.href` (`/buying?q=…`, `/orders?q=…`, `/buying?view=grns&gq=…` already carry the term) and render `item.badge` as the pill/label.
+- **FEFO dispatch drawer:** `getOrderFefoSuggestions()` now returns `available_qty` on every `product_allocations[]` entry (pre-deduction availability), so show "picking X of Y" without calling `listFinishedGoodsInventory()` for a balance lookup. Manual allocations can be scoped with `listFinishedGoodsInventory({ product_id, batch_id, positive_only: true })`, which filters before the page window.
+- **Order list billed/free split:** `OrderListItem.billed_quantity_total` and `.free_quantity_total` are available next to `total_quantity` / `item_count` — no change needed to existing columns.
+- **Pricing preview is paisa-exact:** `previewOrderPricing()` totals now match the stored `order_items` generated columns exactly, so an order created from the preview can never show a `₹0.01` mismatch.
+- **GRN History:** `listGrns()` rows now include `batch_summary` (`batch_id`, `batch_number`, `expiry_date`, deduplicated and expiry-ordered) — render it as the batch chips column instead of issuing one call per row.
+- Sprint 9 validation errors pass through verbatim: `"trend_days must be between 1 and 365 (received …)"`, `"A search term must be between 1 and 120 characters"`, `"limit_per_group must be between 1 and 20 (received …)"`, `"A search term is required"`. A missing/inactive staff profile surfaces as `"You do not have permission to perform this action."`.

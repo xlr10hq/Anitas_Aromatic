@@ -314,7 +314,8 @@ export async function listStockAdjustments(
     return { data: null, error: access.error };
   }
 
-  const { location_id, reason_code, item_type, search, limit, offset } = parsed.data;
+  const { location_id, reason_code, item_type, product_id, batch_id, search, limit, offset } =
+    parsed.data;
   const term = search ? search.trim() : "";
   const pageSize = limit ?? 50;
   const start = offset ?? 0;
@@ -338,6 +339,16 @@ export async function listStockAdjustments(
 
     if (item_type) {
       query = query.eq("item_type", item_type);
+    }
+
+    // Pre-cap narrowing: these land in SQL before `.range(start, end)` so a
+    // product/batch-scoped history panel can never miss rows behind the page.
+    if (product_id) {
+      query = query.eq("item_type", "product").eq("item_id", product_id);
+    }
+
+    if (batch_id) {
+      query = query.eq("batch_id", batch_id);
     }
 
     return query;

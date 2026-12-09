@@ -311,6 +311,12 @@ export type GrnPreviewResult = {
   has_shortage: boolean;
 };
 
+export type GrnBatchSummary = {
+  batch_id: string;
+  batch_number: string;
+  expiry_date: string;
+};
+
 export type GrnListItem = {
   id: string;
   grn_number: string;
@@ -330,6 +336,11 @@ export type GrnListItem = {
   received_qty_total: number;
   damaged_qty_total: number;
   packaging_wastage_qty_total: number;
+  /**
+   * Distinct batches received on this GRN, ordered `expiry_date asc,
+   * batch_number asc`. Loaded with one chunked `grn_items` + `batches` read.
+   */
+  batch_summary: GrnBatchSummary[];
   created_at: string;
 };
 

@@ -216,7 +216,10 @@ export async function listFinishedGoodsInventory(
     location_type,
     product_type,
     expiry_window,
+    product_id,
+    batch_id,
     only_in_stock,
+    positive_only,
     low_stock_only,
     search,
     limit,
@@ -255,14 +258,26 @@ export async function listFinishedGoodsInventory(
     location_id: string;
     on_hand: number;
     reserved: number;
-  }>(locationIds, (chunk) =>
-    supabase
+  }>(locationIds, (chunk) => {
+    // Item / batch narrowing happens in SQL, before any paging window is
+    // applied, so a FEFO drawer asking for one product or batch can never be
+    // pushed past a row cap by unrelated inventory rows.
+    let query = supabase
       .from("stock_balances")
       .select("id,item_id,batch_id,location_id,on_hand,reserved")
       .eq("item_type", "product")
-      .in("location_id", chunk)
-      .order("id", { ascending: true }),
-  );
+      .in("location_id", chunk);
+
+    if (product_id) {
+      query = query.eq("item_id", product_id);
+    }
+
+    if (batch_id) {
+      query = query.eq("batch_id", batch_id);
+    }
+
+    return query.order("id", { ascending: true });
+  });
 
   if (balancesResult.error) {
     return {
@@ -334,7 +349,7 @@ export async function listFinishedGoodsInventory(
 
   const term = search ? search.trim().toLowerCase() : "";
   const window = expiry_window ?? "all";
-  const inStockOnly = only_in_stock ?? true;
+  const inStockOnly = positive_only ?? only_in_stock ?? true;
 
   const rows: FinishedGoodsInventoryItem[] = [];
 
