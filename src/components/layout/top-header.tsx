@@ -20,6 +20,16 @@ function isTypingTarget(target: EventTarget | null): boolean {
 export function TopHeader({ onOpenMenu, onOpenSearch }: TopHeaderProps) {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === "k"
+      ) {
+        event.preventDefault();
+        onOpenSearch();
+        return;
+      }
+
       if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) {
         return;
       }

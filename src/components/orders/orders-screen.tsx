@@ -46,7 +46,8 @@ export interface OrdersScreenProps {
   initialSearch: string;
   initialOffset: number;
   hasMore: boolean;
-  /** `/orders?create=1&buyerId=…` prefill from the B2B reorder tracker. */
+  /** `?create=1` quick action (with optional buyer prefill). */
+  initialCreateRequested: boolean;
   initialCreateBuyerId: string;
 }
 
@@ -63,6 +64,7 @@ export function OrdersScreen({
   initialSearch,
   initialOffset,
   hasMore,
+  initialCreateRequested,
   initialCreateBuyerId,
 }: OrdersScreenProps) {
   const router = useRouter();
@@ -85,7 +87,7 @@ export function OrdersScreen({
   // Open the create drawer once for a reorder-tracker deep link, then strip the
   // prefill params so later "Create Order" clicks start empty.
   useEffect(() => {
-    if (!canWrite || !initialCreateBuyerId || prefillHandledRef.current) {
+    if (!canWrite || !initialCreateRequested || prefillHandledRef.current) {
       return;
     }
 
@@ -98,7 +100,13 @@ export function OrdersScreen({
     params.delete("buyerId");
     const query = params.toString();
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-  }, [canWrite, initialCreateBuyerId, pathname, router]);
+  }, [canWrite, initialCreateRequested, initialCreateBuyerId, pathname, router]);
+
+  useEffect(() => {
+    if (!initialCreateRequested) {
+      prefillHandledRef.current = false;
+    }
+  }, [initialCreateRequested]);
 
   // A server echo of our own pushed tab/search must not clobber active typing.
   useEffect(() => {
@@ -203,13 +211,16 @@ export function OrdersScreen({
     },
     {
       id: "units",
-      header: "Units (billed + free)",
+      header: "Billed / free",
       align: "end",
       cell: (row) => (
         <div className="flex flex-col items-end gap-0.5">
-          <span className="tnum text-[13px] font-medium text-ink">{row.total_quantity}</span>
+          <span className="tnum text-[13px] font-medium text-ink">
+            {row.billed_quantity_total} billed
+          </span>
           <span className="tnum text-[11px] text-muted">
-            {row.item_count} {row.item_count === 1 ? "line" : "lines"}
+            +{row.free_quantity_total} free · {row.item_count}{" "}
+            {row.item_count === 1 ? "line" : "lines"}
           </span>
         </div>
       ),
