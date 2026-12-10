@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { ClipboardCheckIcon } from "@solar-icons/react/linear";
 
@@ -35,6 +35,17 @@ export interface SettleClaimDrawerProps {
   onSettled: (result: DistributorSettlementResult) => void;
 }
 
+function formatUncertainTime(value: number | null): string {
+  if (!value) {
+    return "";
+  }
+
+  return new Intl.DateTimeFormat("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
+}
+
 export function SettleClaimDrawer({
   open,
   group,
@@ -57,11 +68,24 @@ export function SettleClaimDrawer({
   const [submitted, setSubmitted] = useState<DistributorSettlementResult | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const [reconcile, setReconcile] = useState(false);
+  const [uncertainAt, setUncertainAt] = useState<number | null>(null);
+  const [reloadedAfterUncertain, setReloadedAfterUncertain] = useState(false);
+  const reloadAfterUncertainRef = useRef(false);
+
+  // Freeze the billing month when the drawer opens. Background filter changes
+  // must never retarget an in-flight settlement or its reconciliation lock.
+  const [pinnedMonth, setPinnedMonth] = useState(claimMonth);
+
+  useEffect(() => {
+    if (open) {
+      setPinnedMonth(claimMonth);
+    }
+  }, [open, group.buyer_id]);
 
   const lockKey = uncertainStorageKey([
     "claim_settlement",
     group.buyer_id,
-    claimMonth,
+    pinnedMonth,
   ]);
 
   useEffect(() => {
@@ -76,7 +100,10 @@ export function SettleClaimDrawer({
     setSubmitted(null);
     setUncertain(false);
     setReconcile(false);
-  }, [open, group.buyer_id, claimMonth]);
+    setUncertainAt(null);
+    setReloadedAfterUncertain(false);
+    reloadAfterUncertainRef.current = false;
+  }, [open, group.buyer_id]);
 
   useEffect(() => {
     setUncertain(hasUncertainSubmission(lockKey));
@@ -96,7 +123,7 @@ export function SettleClaimDrawer({
     setExactGroup(null);
 
     getMonthlyDistributorClaims({
-      claim_month: claimMonth,
+      claim_month: pinnedMonth,
       buyer_id: group.buyer_id,
     })
       .then((result) => {
@@ -116,6 +143,11 @@ export function SettleClaimDrawer({
             (distribution) => distribution.buyer_id === group.buyer_id,
           ) ?? null,
         );
+
+        if (reloadAfterUncertainRef.current) {
+          reloadAfterUncertainRef.current = false;
+          setReloadedAfterUncertain(true);
+        }
       })
       .catch((cause) => {
         if (!cancelled) {
@@ -133,7 +165,7 @@ export function SettleClaimDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, group.buyer_id, claimMonth, reloadToken]);
+  }, [open, group.buyer_id, pinnedMonth, reloadToken]);
 
   const pendingItems = (exactGroup?.items ?? []).filter(
     (item) => item.status === "pending",
@@ -160,7 +192,7 @@ export function SettleClaimDrawer({
 
     const parsed = settleDistributorClaimSchema.safeParse({
       buyer_id: group.buyer_id,
-      claim_month: claimMonth,
+      claim_month: pinnedMonth,
       payment_reference: paymentReference,
       notes,
     });
@@ -183,6 +215,9 @@ export function SettleClaimDrawer({
         setUncertainSubmission(lockKey, true);
         setUncertain(true);
         setReconcile(false);
+        setUncertainAt(Date.now());
+        setReloadedAfterUncertain(false);
+        reloadAfterUncertainRef.current = false;
         setError(
           `${formatMasterError(result.error, "Could not settle distributor claims.")} Reload the month before retrying.`,
         );
@@ -192,6 +227,9 @@ export function SettleClaimDrawer({
       setUncertainSubmission(lockKey, false);
       setUncertain(false);
       setReconcile(false);
+      setUncertainAt(null);
+      setReloadedAfterUncertain(false);
+      reloadAfterUncertainRef.current = false;
       setSubmitted(result.data);
       router.refresh();
       onSettled(result.data);
@@ -200,6 +238,9 @@ export function SettleClaimDrawer({
       setUncertainSubmission(lockKey, true);
       setUncertain(true);
       setReconcile(false);
+      setUncertainAt(Date.now());
+      setReloadedAfterUncertain(false);
+      reloadAfterUncertainRef.current = false;
       setError(
         `The settlement status is uncertain — the server may already have settled this month. Reload before retrying.${
           detail ? ` ${detail}` : ""
@@ -222,7 +263,7 @@ export function SettleClaimDrawer({
       size="lg"
       eyebrow="Distributors · Claim settlement"
       title={submitted ? `Settlement ${submitted.settlement_number}` : `Settle ${group.company_name}`}
-      description={`${formatClaimMonth(claimMonth)} · net variance settles every pending claim for the month.`}
+      description={`${formatClaimMonth(pinnedMonth)} · net variance settles every pending claim for the month.`}
       footer={
         submitted ? (
           <Button variant="secondary" onClick={onClose}>
@@ -258,7 +299,7 @@ export function SettleClaimDrawer({
             {submitted.settled_claim_count} claim
             {submitted.settled_claim_count === 1 ? "" : "s"} for a net{" "}
             {formatSignedInr(submitted.net_variance_amount)} on{" "}
-            {formatDateOnly(submitted.settled_at)}.
+            {formatDateOnly(submitted.settled_at)} · {formatClaimMonth(pinnedMonth)}.
           </InlineNotice>
           <p className="text-[12px] leading-5 text-muted">
             This settlement is final. Reload the month to see the updated claim statuses.
@@ -274,7 +315,7 @@ export function SettleClaimDrawer({
             ) : null}
 
             <div className="flex flex-wrap items-center gap-2">
-              <StatusPill tone="neutral" label={formatClaimMonth(claimMonth)} />
+              <StatusPill tone="neutral" label={formatClaimMonth(pinnedMonth)} />
               <StatusPill tone="neutral" label={`Base discount ${group.base_discount_pct}%`} />
               {exactGroup ? (
                 <StatusPill
@@ -409,14 +450,42 @@ export function SettleClaimDrawer({
             {uncertain ? (
               <div className="space-y-2 rounded-control border border-status-critical-line bg-status-critical-soft/40 p-3">
                 <InlineNotice tone="critical" title="Settlement status uncertain">
-                  The last attempt may have settled this month even though the response was
-                  lost. Reload the claims before retrying.
+                  The last attempt
+                  {uncertainAt ? ` at ${formatUncertainTime(uncertainAt)}` : ""} may have
+                  settled this month even though the response was lost. Reload the claims
+                  ledger before retrying.
                 </InlineNotice>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  fullWidth
+                  onClick={() => {
+                    reloadAfterUncertainRef.current = true;
+                    setReloadedAfterUncertain(false);
+                    setReconcile(false);
+                    setReloadToken((token) => token + 1);
+                    router.refresh();
+                  }}
+                  disabled={pending || loading}
+                >
+                  {loading ? "Reloading claims…" : "Reload Claims Ledger"}
+                </Button>
+                <p
+                  className={
+                    reloadedAfterUncertain
+                      ? "text-[11px] leading-5 text-status-healthy"
+                      : "text-[11px] leading-5 text-muted"
+                  }
+                >
+                  {reloadedAfterUncertain
+                    ? "Claims ledger reloaded. Confirm the payment reference was not recorded, then acknowledge the retry."
+                    : "Reload the claims ledger before acknowledging a retry."}
+                </p>
                 <ToggleField
                   id={`${formId}-reconcile`}
                   label="I reloaded the month and verified these claims are not already settled"
                   checked={reconcile}
-                  disabled={pending}
+                  disabled={pending || !reloadedAfterUncertain}
                   onCheckedChange={(checked) => {
                     // Acknowledging only unlocks this form session; the lock is
                     // cleared by the replacement submission's response.

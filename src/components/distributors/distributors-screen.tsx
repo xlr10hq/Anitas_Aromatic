@@ -93,6 +93,8 @@ export function DistributorsScreen({
   const lastPushedClaimsRef = useRef(
     `${initialMonth.slice(0, 7)}|${initialClaimSearch}|${initialClaimStatus}`,
   );
+  const claimsDebounceRef = useRef<number | null>(null);
+  const reorderDebounceRef = useRef<number | null>(null);
 
   // Reorder filters
   const [bucket, setBucket] = useState<ReorderBucketTab>(initialBucket);
@@ -145,6 +147,10 @@ export function DistributorsScreen({
       return;
     }
 
+    if (claimsDebounceRef.current !== null) {
+      window.clearTimeout(claimsDebounceRef.current);
+    }
+
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams();
       params.set("tab", "claims");
@@ -166,8 +172,15 @@ export function DistributorsScreen({
       lastPushedClaimsRef.current = next;
       router.replace(`${pathname}?${params.toString()}`, { scroll: false });
     }, 350);
+    claimsDebounceRef.current = timer;
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+
+      if (claimsDebounceRef.current === timer) {
+        claimsDebounceRef.current = null;
+      }
+    };
   }, [month, claimSearch, claimStatus, initialMonth, initialClaimSearch, initialClaimStatus, pathname, router]);
 
   // Debounced reorder filter sync; bucket/search changes reset the offset.
@@ -177,6 +190,10 @@ export function DistributorsScreen({
 
     if (next === applied) {
       return;
+    }
+
+    if (reorderDebounceRef.current !== null) {
+      window.clearTimeout(reorderDebounceRef.current);
     }
 
     const timer = window.setTimeout(() => {
@@ -196,16 +213,42 @@ export function DistributorsScreen({
       lastPushedReorderRef.current = next;
       router.replace(`${pathname}?${params.toString()}`, { scroll: false });
     }, 350);
+    reorderDebounceRef.current = timer;
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+
+      if (reorderDebounceRef.current === timer) {
+        reorderDebounceRef.current = null;
+      }
+    };
   }, [bucket, reorderSearch, initialBucket, initialReorderSearch, pathname, router]);
 
+  function clearPendingDebounces(): void {
+    if (claimsDebounceRef.current !== null) {
+      window.clearTimeout(claimsDebounceRef.current);
+      claimsDebounceRef.current = null;
+    }
+
+    if (reorderDebounceRef.current !== null) {
+      window.clearTimeout(reorderDebounceRef.current);
+      reorderDebounceRef.current = null;
+    }
+  }
+
   function changeTab(next: DistributorsTab): void {
+    // A pending search debounce must never navigate back to the old tab.
+    clearPendingDebounces();
     setTab(next);
     router.replace(`${pathname}?tab=${next}`, { scroll: false });
   }
 
   function goToReorderOffset(nextOffset: number): void {
+    if (reorderDebounceRef.current !== null) {
+      window.clearTimeout(reorderDebounceRef.current);
+      reorderDebounceRef.current = null;
+    }
+
     const params = new URLSearchParams();
     params.set("tab", "reorder");
 
