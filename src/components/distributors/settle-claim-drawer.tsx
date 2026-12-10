@@ -173,6 +173,20 @@ export function SettleClaimDrawer({
   const pendingCount = exactGroup?.pending_count ?? 0;
   const canSettle = pendingCount > 0;
 
+  // Already-loaded settlement headers/items power the reconciliation check;
+  // no extra backend read is issued for this list.
+  const referenceSource = exactGroup ?? group;
+  const recordedReferences = Array.from(
+    new Set(
+      [
+        ...referenceSource.settlements.map((settlement) => settlement.payment_reference),
+        ...referenceSource.items.map((item) => item.payment_reference),
+      ]
+        .map((reference) => reference?.trim() ?? "")
+        .filter((reference) => reference !== ""),
+    ),
+  );
+
   function dismissUncertain(): void {
     setUncertainSubmission(lockKey, false);
     setUncertain(false);
@@ -455,6 +469,20 @@ export function SettleClaimDrawer({
                   settled this month even though the response was lost. Reload the claims
                   ledger before retrying.
                 </InlineNotice>
+                <div className="rounded-control border border-hairline bg-surface px-3 py-2">
+                  <p className="text-[11px] uppercase tracking-wider text-muted">
+                    Recorded references · {formatClaimMonth(pinnedMonth)}
+                  </p>
+                  {recordedReferences.length > 0 ? (
+                    <p className="tnum mt-1 break-words text-[12px] text-ink">
+                      {recordedReferences.join(" · ")}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[12px] text-muted">
+                      None recorded yet for this distributor and month.
+                    </p>
+                  )}
+                </div>
                 <Button
                   variant="secondary"
                   size="sm"
