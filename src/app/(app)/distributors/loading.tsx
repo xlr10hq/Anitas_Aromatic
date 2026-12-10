@@ -1,6 +1,6 @@
 export default function DistributorsLoading() {
   return (
-    <div className="space-y-5" aria-busy="true" aria-live="polite">
+    <div className="space-y-5" role="status" aria-busy="true" aria-live="polite">
       <div className="mb-6 space-y-2">
         <div className="h-8 w-52 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none" />
         <div className="h-3 w-96 max-w-full animate-pulse rounded bg-elevated motion-reduce:animate-none" />
@@ -48,7 +48,7 @@ export default function DistributorsLoading() {
         </div>
       </div>
 
-      <span className="sr-only">Loading distributors…</span>
+      <span className="sr-only">Loading page content…</span>
     </div>
   );
 }

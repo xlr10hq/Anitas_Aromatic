@@ -1,6 +1,6 @@
 export default function OrdersLoading() {
   return (
-    <div className="space-y-5" aria-busy="true" aria-live="polite">
+    <div className="space-y-5" role="status" aria-busy="true" aria-live="polite">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-2">
           <div className="h-8 w-40 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none" />
@@ -37,7 +37,7 @@ export default function OrdersLoading() {
         </div>
       </div>
 
-      <span className="sr-only">Loading orders…</span>
+      <span className="sr-only">Loading page content…</span>
     </div>
   );
 }

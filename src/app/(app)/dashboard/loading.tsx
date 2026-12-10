@@ -1,6 +1,6 @@
 export default function DashboardLoading() {
   return (
-    <div className="space-y-5" aria-busy="true" aria-live="polite">
+    <div className="space-y-5" role="status" aria-busy="true" aria-live="polite">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-2">
           <div className="h-8 w-44 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none" />
@@ -56,7 +56,7 @@ export default function DashboardLoading() {
         </div>
       </div>
 
-      <span className="sr-only">Loading dashboard…</span>
+      <span className="sr-only">Loading page content…</span>
     </div>
   );
 }

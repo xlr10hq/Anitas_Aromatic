@@ -64,8 +64,16 @@ export function DashboardScreen({ summary, range, error }: DashboardScreenProps)
   const isStaff = summary.role === "admin" || summary.role === "editor";
   const lowStockTotal =
     inventory.low_stock_products_count + inventory.low_stock_packaging_count;
+  const hasLowStock = lowStockTotal > 0;
+  const hasOutOfStock = inventory.out_of_stock_products_count > 0;
   const reordersDue = b2b ? b2b.b2b_overdue_count + b2b.b2b_due_soon_count : 0;
-  const expiringRows = inventory.expiring_batches.slice(0, 10);
+  const expiringRows = inventory.expiring_batches;
+  const expiryWatchTotal =
+    inventory.expiring_60d_count +
+    inventory.expiring_90d_count +
+    inventory.expired_in_stock_count;
+  const expiryListCapped =
+    expiringRows.length >= 20 || expiryWatchTotal > expiringRows.length;
 
   return (
     <div className="space-y-5">
@@ -111,14 +119,14 @@ export function DashboardScreen({ summary, range, error }: DashboardScreenProps)
           href="/inventory"
           badge={
             <StatusPill
-              tone={
-                inventory.out_of_stock_products_count > 0 || lowStockTotal > 0
-                  ? inventory.out_of_stock_products_count > 0
-                    ? "critical"
-                    : "warning"
-                  : "healthy"
+              tone={hasOutOfStock ? "critical" : hasLowStock ? "warning" : "healthy"}
+              label={
+                hasOutOfStock
+                  ? "Critical"
+                  : hasLowStock
+                    ? "Needs attention"
+                    : "Healthy"
               }
-              label={lowStockTotal > 0 ? "Needs attention" : "Healthy"}
             />
           }
         />
@@ -176,9 +184,9 @@ export function DashboardScreen({ summary, range, error }: DashboardScreenProps)
         />
 
         <KpiCard
-          title="Upcoming expiries"
+          title="Expiring in ≤60 days"
           value={String(inventory.expiring_60d_count)}
-          detail={`${inventory.expiring_90d_count} within 90 days · ${inventory.expired_in_stock_count} expired in stock`}
+          detail={`${inventory.expiring_90d_count} at 61–90 days · ${inventory.expired_in_stock_count} expired in stock`}
           href="/inventory?tab=finished"
           badge={
             <StatusPill
@@ -337,7 +345,8 @@ export function DashboardScreen({ summary, range, error }: DashboardScreenProps)
               Expiring stock
             </h2>
             <p className="mt-0.5 text-[11px] text-muted">
-              In-stock batches inside the 90-day watch window, soonest first.
+              In-stock batches inside the 60/90-day watch window and already expired,
+              soonest first.
             </p>
           </div>
           <Link
@@ -402,11 +411,23 @@ export function DashboardScreen({ summary, range, error }: DashboardScreenProps)
                 </tbody>
               </table>
             </div>
-            {inventory.expiring_batches.length > expiringRows.length ? (
-              <p className="border-t border-hairline px-4 py-2 text-[11px] text-muted">
-                Showing the 10 soonest of {inventory.expiring_batches.length} batches in the
-                90-day window.
-              </p>
+            {expiryListCapped ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-2 text-[11px] text-muted">
+                <p>
+                  Showing top {expiringRows.length} expiring batches
+                  {expiryWatchTotal > expiringRows.length
+                    ? ` of ${expiryWatchTotal}`
+                    : ""}
+                  .
+                </p>
+                <Link
+                  href="/inventory?tab=finished"
+                  className="inline-flex items-center gap-1 text-muted transition-colors hover:text-ink"
+                >
+                  View all in Inventory
+                  <ArrowRightUpIcon aria-hidden="true" size={13} />
+                </Link>
+              </div>
             ) : null}
           </>
         )}
