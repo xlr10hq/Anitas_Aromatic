@@ -46,6 +46,10 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
   const search = firstValue(params.q).trim().slice(0, 200);
   const rawOffset = Number(firstValue(params.offset));
   const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+  const createBuyerId =
+    firstValue(params.create) === "1"
+      ? firstValue(params.buyerId).trim().slice(0, 64)
+      : "";
 
   const access = await getMastersAccess();
   const canRead = access.role === "admin" || access.role === "editor";
@@ -117,6 +121,7 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
       initialSearch={search}
       initialOffset={offset}
       hasMore={hasMore}
+      initialCreateBuyerId={createBuyerId}
     />
   );
 }

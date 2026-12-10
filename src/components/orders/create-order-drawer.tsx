@@ -77,6 +77,8 @@ export interface OrderCreateSaved {
 
 export interface CreateOrderDrawerProps {
   open: boolean;
+  /** Pre-select a buyer from a reorder-tracker deep link. */
+  initialBuyerId?: string;
   products: ProductListItem[];
   buyers: BuyerListItem[];
   locations: StorageLocationRow[];
@@ -86,6 +88,7 @@ export interface CreateOrderDrawerProps {
 
 export function CreateOrderDrawer({
   open,
+  initialBuyerId = "",
   products,
   buyers,
   locations,
@@ -157,8 +160,15 @@ export function CreateOrderDrawer({
       return;
     }
 
-    setChannel("in_house");
-    setBuyerId("");
+    const prefillBuyer =
+      initialBuyerId !== ""
+        ? (buyers.find((buyer) => buyer.id === initialBuyerId) ?? null)
+        : null;
+
+    setChannel(
+      prefillBuyer?.buyer_type === "distributor" ? "distributor_direct" : "in_house",
+    );
+    setBuyerId(prefillBuyer?.id ?? "");
     setLocationId("");
     setOrderDate(todayIsoDate());
     setExternalOrderId("");
