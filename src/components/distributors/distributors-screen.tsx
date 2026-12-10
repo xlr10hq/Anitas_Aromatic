@@ -101,13 +101,15 @@ export function DistributorsScreen({
   const [reorderSearch, setReorderSearch] = useState(initialReorderSearch);
   const lastPushedReorderRef = useRef(`${initialBucket}|${initialReorderSearch}`);
 
-  // Drawers
-  const [detailGroup, setDetailGroup] = useState<DistributorMonthlyClaimGroup | null>(
-    null,
-  );
-  const [settleGroup, setSettleGroup] = useState<DistributorMonthlyClaimGroup | null>(
-    null,
-  );
+  // Drawers carry the month that produced the loaded rows, not the live picker.
+  const [detailTarget, setDetailTarget] = useState<{
+    group: DistributorMonthlyClaimGroup;
+    month: string;
+  } | null>(null);
+  const [settleTarget, setSettleTarget] = useState<{
+    group: DistributorMonthlyClaimGroup;
+    month: string;
+  } | null>(null);
 
   useEffect(() => setTab(initialTab), [initialTab]);
 
@@ -249,21 +251,29 @@ export function DistributorsScreen({
       reorderDebounceRef.current = null;
     }
 
+    // Use the live inputs, not the applied URL params: a search typed just
+    // before paging must survive and reset to the first page.
+    const liveSearch = reorderSearch.trim();
+    const filtersChanged =
+      liveSearch !== initialReorderSearch || bucket !== initialBucket;
+    const targetOffset = filtersChanged ? 0 : nextOffset;
+
     const params = new URLSearchParams();
     params.set("tab", "reorder");
 
-    if (initialBucket !== "all") {
-      params.set("bucket", initialBucket);
+    if (bucket !== "all") {
+      params.set("bucket", bucket);
     }
 
-    if (initialReorderSearch) {
-      params.set("rq", initialReorderSearch);
+    if (liveSearch) {
+      params.set("rq", liveSearch);
     }
 
-    if (nextOffset > 0) {
-      params.set("offset", String(nextOffset));
+    if (targetOffset > 0) {
+      params.set("offset", String(targetOffset));
     }
 
+    lastPushedReorderRef.current = `${bucket}|${liveSearch}`;
     router.replace(`${pathname}?${params.toString()}`, { scroll: false });
   }
 
@@ -379,7 +389,10 @@ export function DistributorsScreen({
             variant="ghost"
             size="sm"
             onClick={() => {
-              setDetailGroup(row);
+              setDetailTarget({
+                group: row,
+                month: claims?.claim_month ?? initialMonth.slice(0, 7),
+              });
             }}
           >
             View
@@ -389,7 +402,10 @@ export function DistributorsScreen({
               variant="secondary"
               size="sm"
               onClick={() => {
-                setSettleGroup(row);
+                setSettleTarget({
+                  group: row,
+                  month: claims?.claim_month ?? initialMonth.slice(0, 7),
+                });
               }}
             >
               Settle
@@ -854,27 +870,30 @@ export function DistributorsScreen({
         </>
       )}
 
-      {detailGroup ? (
+      {detailTarget ? (
         <ClaimDetailDrawer
           open
-          group={detailGroup}
-          claimMonth={initialMonth}
+          group={detailTarget.group}
+          claimMonth={detailTarget.month}
           canSettle={canSettle}
-          onClose={() => setDetailGroup(null)}
+          onClose={() => setDetailTarget(null)}
           onSettle={() => {
-            setSettleGroup(detailGroup);
-            setDetailGroup(null);
+            setSettleTarget({
+              group: detailTarget.group,
+              month: detailTarget.month,
+            });
+            setDetailTarget(null);
           }}
         />
       ) : null}
 
-      {settleGroup ? (
+      {settleTarget ? (
         <SettleClaimDrawer
           open
-          group={settleGroup}
-          claimMonth={initialMonth}
-          onClose={() => setSettleGroup(null)}
-          onSettled={(result) => handleSettled(result, settleGroup)}
+          group={settleTarget.group}
+          claimMonth={settleTarget.month}
+          onClose={() => setSettleTarget(null)}
+          onSettled={(result) => handleSettled(result, settleTarget.group)}
         />
       ) : null}
     </div>
