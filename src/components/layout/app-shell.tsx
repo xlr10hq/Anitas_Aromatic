@@ -1,12 +1,13 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { CommandPalette } from "@/components/layout/command-palette";
 import { QuickReceiveDrawer } from "@/components/layout/quick-receive-drawer";
 import { Sidebar, type SidebarUser } from "@/components/layout/sidebar";
 import { TopHeader } from "@/components/layout/top-header";
+import { OPEN_QUICK_RECEIVE_EVENT } from "@/lib/quick-actions";
 
 export interface AppShellProps {
   user: SidebarUser;
@@ -21,6 +22,15 @@ export function AppShell({ user, children }: AppShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [quickReceiveOpen, setQuickReceiveOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+
+  useEffect(() => {
+    function handleQuickReceive() {
+      setQuickReceiveOpen(true);
+    }
+
+    window.addEventListener(OPEN_QUICK_RECEIVE_EVENT, handleQuickReceive);
+    return () => window.removeEventListener(OPEN_QUICK_RECEIVE_EVENT, handleQuickReceive);
+  }, []);
 
   return (
     <div className="min-h-dvh bg-canvas">

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { MagnifierSlashIcon } from "@solar-icons/react/linear";
 
@@ -18,16 +18,12 @@ import { StatusPill } from "@/components/ui/status-pill";
 import { formatMasterError } from "@/lib/format-master-error";
 import { formatDateOnly, formatInr } from "@/lib/masters";
 import { batchExpirySignal } from "@/lib/orders";
-import { listFinishedGoodsInventory } from "@/modules/inventory/balances";
-import type { FinishedGoodsInventoryItem } from "@/modules/inventory/types";
 import { dispatchOrder, getOrderFefoSuggestions } from "@/modules/orders/dispatch";
 import type {
   DispatchOrderResult,
   OrderFefoSuggestion,
   OrderListItem,
 } from "@/modules/orders/types";
-
-const INVENTORY_LIMIT = 500;
 
 export interface FefoDispatchDrawerProps {
   open: boolean;
@@ -49,10 +45,6 @@ export function FefoDispatchDrawer({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
-
-  const [inventoryRows, setInventoryRows] = useState<FinishedGoodsInventoryItem[]>([]);
-  const [inventoryCapped, setInventoryCapped] = useState(false);
-  const [inventoryError, setInventoryError] = useState<string | null>(null);
 
   const [awbNumber, setAwbNumber] = useState(order.awb_number ?? "");
   const [notes, setNotes] = useState("");
@@ -123,58 +115,8 @@ export function FefoDispatchDrawer({
     };
   }, [open, order.id, reloadToken]);
 
-  // Batch availability is supplementary context; a failure never hides the
-  // authoritative FEFO plan from getOrderFefoSuggestions().
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    let cancelled = false;
-    setInventoryRows([]);
-    setInventoryCapped(false);
-    setInventoryError(null);
-
-    listFinishedGoodsInventory({
-      location_id: order.fulfilled_from_location_id,
-      only_in_stock: false,
-      limit: INVENTORY_LIMIT,
-    })
-      .then((result) => {
-        if (cancelled) {
-          return;
-        }
-
-        if (result.error || !result.data) {
-          setInventoryError(
-            formatMasterError(result.error, "Could not load live batch availability."),
-          );
-          return;
-        }
-
-        setInventoryRows(result.data);
-        setInventoryCapped(result.data.length >= INVENTORY_LIMIT);
-      })
-      .catch((cause) => {
-        if (!cancelled) {
-          setInventoryError(
-            formatMasterError(cause, "Could not load live batch availability."),
-          );
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, order.fulfilled_from_location_id, reloadToken]);
-
-  const availableByBatch = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const row of inventoryRows) {
-      map.set(row.batch_id, row.available);
-    }
-    return map;
-  }, [inventoryRows]);
+  // Batch availability is supplied by the FEFO preview itself, so no separate
+  // capped stock_balances read is needed.
 
   function dismissUncertain(): void {
     setUncertainSubmission(lockKey, false);
@@ -336,17 +278,6 @@ export function FefoDispatchDrawer({
                   : "At least one product, pack-on-order component or packaging line is short. Receive or transfer stock before dispatching."}
               </InlineNotice>
 
-              {inventoryError ? (
-                <InlineNotice tone="warning" title="Live batch availability unavailable">
-                  {inventoryError}
-                </InlineNotice>
-              ) : inventoryCapped ? (
-                <InlineNotice tone="warning" title="Availability is capped">
-                  Only the first {INVENTORY_LIMIT} batch rows were loaded; “available” may be
-                  incomplete for a very large catalogue.
-                </InlineNotice>
-              ) : null}
-
               <div className="space-y-3">
                 <h3 className="text-[13px] font-semibold text-ink">FEFO allocations</h3>
                 {suggestion.lines.length === 0 ? (
@@ -404,7 +335,6 @@ export function FefoDispatchDrawer({
                       <ul className="divide-y divide-hairline overflow-hidden rounded-control border border-hairline bg-surface">
                         {line.product_allocations.map((allocation) => {
                           const expiry = batchExpirySignal(allocation.expiry_date);
-                          const available = availableByBatch.get(allocation.batch_id);
 
                           return (
                             <li
@@ -428,7 +358,7 @@ export function FefoDispatchDrawer({
                                   Allocated {allocation.quantity}
                                 </span>
                                 <span className="tnum text-muted">
-                                  Available {available ?? "—"}
+                                  Available {allocation.available_qty}
                                 </span>
                               </div>
                             </li>

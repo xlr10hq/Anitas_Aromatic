@@ -106,12 +106,12 @@ export function TransferDistributorDrawer({
     setBatchesLoading(true);
     setBatchesError(null);
 
-    // The contract has no product_id filter; scoping by SKU search keeps other
-    // products from crowding this product's batches out of the row limit.
+    // Exact product filter runs before the row cap, so other products can
+    // never crowd this product's batches out of the list.
     listFinishedGoodsInventory({
       location_type: "main_office",
+      product_id: selectedProduct.id,
       only_in_stock: true,
-      search: selectedProduct.sku_code,
       limit: PAGE_LIMIT,
     })
       .then((result: ActionResult<FinishedGoodsInventoryItem[]>) => {

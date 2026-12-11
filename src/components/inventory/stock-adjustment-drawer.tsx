@@ -159,13 +159,12 @@ export function StockAdjustmentDrawer({
     setBatchError(null);
     setLocationBatches([]);
 
-    // The contract has no product_id filter, so scope by the SKU search to
-    // stop other products' batches from crowding this product out of the cap.
-    // Zero-balance rows stay visible for RTO restocks.
+    // product_id filters in SQL before the row cap (zero-balance rows stay
+    // visible for RTO restocks).
     listFinishedGoodsInventory({
       location_id: locationId,
+      product_id: selectedProduct.id,
       only_in_stock: false,
-      search: selectedProduct.sku_code,
       limit: 500,
     })
       .then((result) => {
