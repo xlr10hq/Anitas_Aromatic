@@ -22,6 +22,7 @@
 | `/masters/buyers` | `src/app/(app)/masters/buyers/page.tsx` | **Live** — `listBuyers`, `getBuyerDetail`, `createBuyer`, `updateBuyer`, `toggleBuyerActive`; type tabs with counts, buyer/GSTIN/contact search, active-only filter, distributor consignment column; create/edit drawer (admin) with auto-managed consignment card; viewers see access-restricted state |
 | `/masters/offers` | `src/app/(app)/masters/offers/page.tsx` | **Live** — `listOffers`, `createOffer`, `updateOffer`, `toggleOfferActive`; offer-type tabs with counts, title/product search, active-only filter; create/edit drawer with live preview calculator (billed/free units, effective discount, net payable) |
 | `/onboarding` | `src/app/(app)/onboarding/page.tsx` | **Live (admin-only)** — client-side `.xlsx`/`.csv` bulk importer for Products / Packaging / Suppliers / Buyers with dry-run validation and commit; opening stock form wired to `initialize_opening_stock`; linked from the sidebar Quick Actions |
+| `/field-sales` | `src/app/(app)/field-sales/page.tsx` | **Preview (frontend-only demo)** — Rupyz Field Sales & Distribution workspace backed by `src/lib/rupyz-demo.ts` and browser `sessionStorage`: Field Orders & Quote Approvals (office admin approval → WhatsApp quote → simulated customer accept/change → confirmed order), DSR & Attendance, Beats & Geo-Tagged Outlets, and Visit & Geofence Audit with shelf photo preview drawer; no backend actions or schema changes |
 
 `src/app/(app)/layout.tsx` guards every `(app)` route via `auth.getUser()` and redirects to `/login`. `src/lib/masters-access.ts` re-reads the caller's `users.role` on each masters page to decide which controls render; RLS remains the source of truth.
 
@@ -119,6 +120,12 @@
 - `bulk-import-panel.tsx` — `BulkImportPanel`: entity tabs, browser template download, drag/drop upload, client parsing + required-header check, row preview with status pills, dry-run validation, commit and summary
 - `opening-stock-form.tsx` — `OpeningStockForm`: location/item pickers, product batch fields (number, mfg/expiry, MRP), quantity/notes, RPC submit, confirmation and session-local recent list
 
+**`src/components/rupyz-demo/`**
+- `field-sales-demo-screen.tsx` — `FieldSalesDemoScreen`: hybrid Rupyz demo workspace; acting admin selector (`Anita Golani` / `Devendra Ghume`) + Reset Demo, simulated-data warning notice, 4 KPI cards, segmented tabs for Field Orders & Quote Approvals (sub-filter pills, quote/order table, approval audit), DSR & Attendance, Beats & Geo-Tagged Outlets, and Visit & Geofence Audit
+- `quote-review-drawer.tsx` — `QuoteReviewDrawer`: itemized quote lines (editable quantities on change requests), rep notes, approval audit trail, admin approval CTA, and simulated WhatsApp quote/confirmation previews with Accept Quote / Call Anita for Changes actions
+- `whatsapp-preview-card.tsx` — `WhatsAppPreviewCard`: token-themed simulated WhatsApp message preview card for sent quotes and order confirmations
+- `shelf-photo-drawer.tsx` — `ShelfPhotoDrawer`: visit audit metadata, geofence distance/outcome, no-order reason and simulated shelf photo preview
+
 **`src/components/inventory/`**
 - `inventory-screen.tsx` — `InventoryScreen`: three segmented views and the Transfer/Assemble/Adjust action triggers
 - `finished-goods-view.tsx` — `FinishedGoodsView`: batch rows, expiry pills, allocated/available and SKU health
@@ -168,10 +175,11 @@ Both tables and drawers lock dismissal while a save is in flight (`closeDisabled
 - `masters-access.ts` — `getMastersAccess()` role gate for masters pages
 - `format-master-error.ts` — `formatMasterError(rawError, fallback)`: strips raw PostgREST/SQL detail and maps duplicate/reference/RLS/network failures to safe copy
 - `navigation.ts` — the six module tiles
+- `rupyz-demo.ts` — client-side Rupyz demo fixtures/types (`DemoApprover`, `DemoSalesRep`, `DemoBeat`, `DemoOutlet`, `DemoOutletVisit`, `DemoFieldOrder`), sessionStorage load/save/reset helpers, and pure transitions (`approveFieldQuote`, `simulateCustomerAcceptQuote`, `simulateCustomerRequestChanges`, `updateFieldQuoteQuantities`) plus WhatsApp message builders
 
 **`src/components/layout/`**
 - `app-shell.tsx` — `AppShell`: `user`, `children`; owns the command palette + GRN drawer
-- `sidebar.tsx` — `Sidebar`: `open`, `onClose`, `user`, `onQuickReceive`, `onOpenSearch`; 2x3 module tile grid, Quick Receive / Search / admin-only Bulk onboarding quick actions, and split account switcher (DESIGN.md §5)
+- `sidebar.tsx` — `Sidebar`: `open`, `onClose`, `user`, `onQuickReceive`, `onOpenSearch`; 2x3 module tile grid, Quick Receive / Search / Rupyz Field Demo / admin-only Bulk onboarding quick actions, and split account switcher (DESIGN.md §5)
 - `top-header.tsx` — `TopHeader`: `onOpenMenu`, `onOpenSearch`
 - `page-header.tsx` — `PageHeader`: `eyebrow`, `title`, `description`, `actions`
 - `module-placeholder.tsx` — `ModulePlaceholder`: `icon`, `title`, `description`

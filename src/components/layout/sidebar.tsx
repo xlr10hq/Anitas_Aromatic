@@ -9,6 +9,7 @@ import {
   CloseIcon,
   MagnifierIcon,
   MapPointIcon,
+  RouteIcon,
   UploadSquareIcon,
 } from "@solar-icons/react/linear";
 
@@ -184,6 +185,16 @@ export function Sidebar({ open, onClose, user, onQuickReceive, onOpenSearch }: S
                     /
                   </kbd>
                 </button>
+              </li>
+              <li>
+                <Link
+                  href="/field-sales"
+                  onClick={onClose}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-start text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-ink"
+                >
+                  <RouteIcon aria-hidden="true" size={16} className="shrink-0" />
+                  <span className="truncate">Rupyz Field Demo</span>
+                </Link>
               </li>
               {user.role === "admin" ? (
                 <li>
