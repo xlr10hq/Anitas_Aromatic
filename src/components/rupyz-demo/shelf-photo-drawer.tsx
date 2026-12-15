@@ -25,11 +25,19 @@ export function ShelfPhotoDrawer({ visit, onClose }: ShelfPhotoDrawerProps) {
     return null;
   }
 
-  const isOutOfRadius = visit.distance_m > visit.geofence_radius_m;
+  const isOutOfRadius = visit.geofence_status === "out_of_range";
   const shelfSlots =
     visit.shelf_photo_sku_count > 0
       ? Array.from({ length: Math.min(8, visit.shelf_photo_sku_count) })
-      : [];
+      : visit.has_shelf_photo
+        ? Array.from({ length: 4 })
+        : [];
+  const outcomeLabel =
+    visit.outcome === "order_captured"
+      ? "Order captured"
+      : visit.outcome === "follow_up"
+        ? "Follow-up"
+        : "No order";
 
   return (
     <SlideOverDrawer
@@ -66,7 +74,7 @@ export function ShelfPhotoDrawer({ visit, onClose }: ShelfPhotoDrawerProps) {
               <dt className="text-[11px] uppercase tracking-wider text-muted">Check-in</dt>
               <dd className="flex items-center gap-1.5 text-[12px] tabular-nums text-ink">
                 <ClockCircleIcon aria-hidden="true" size={14} className="shrink-0 text-muted" />
-                {formatDemoTimestamp(visit.checked_in_at)}
+                {formatDemoTimestamp(visit.check_in_at)}
               </dd>
             </div>
             <div>
@@ -81,7 +89,7 @@ export function ShelfPhotoDrawer({ visit, onClose }: ShelfPhotoDrawerProps) {
               </dt>
               <dd className="flex items-center gap-1.5 text-[12px] tabular-nums text-ink">
                 <MapPointIcon aria-hidden="true" size={14} className="shrink-0 text-muted" />
-                {visit.distance_m}m{" "}
+                {visit.distance_from_outlet_m}m{" "}
                 <span className="text-muted">
                   (allowed {visit.geofence_radius_m}m)
                 </span>
@@ -89,9 +97,7 @@ export function ShelfPhotoDrawer({ visit, onClose }: ShelfPhotoDrawerProps) {
             </div>
             <div>
               <dt className="text-[11px] uppercase tracking-wider text-muted">Outcome</dt>
-              <dd className="text-[12px] text-ink">
-                {visit.outcome === "order_captured" ? "Order captured" : "No order"}
-              </dd>
+              <dd className="text-[12px] text-ink">{outcomeLabel}</dd>
             </div>
           </dl>
         </section>
@@ -102,11 +108,19 @@ export function ShelfPhotoDrawer({ visit, onClose }: ShelfPhotoDrawerProps) {
           </InlineNotice>
         ) : null}
 
+        {visit.notes ? (
+          <InlineNotice tone="neutral" title="Rep notes">
+            {visit.notes}
+          </InlineNotice>
+        ) : null}
+
         <section className="overflow-hidden rounded-xl border border-hairline bg-surface">
           <div className="flex items-center justify-between gap-2 border-b border-hairline bg-canvas px-4 py-2.5">
             <div className="flex items-center gap-2">
               <CameraIcon aria-hidden="true" size={16} className="shrink-0 text-muted" />
-              <p className="text-[12px] font-medium text-ink">Simulated shelf photo</p>
+              <p className="text-[12px] font-medium text-ink">
+                {visit.has_shelf_photo ? "Shelf photo proof" : "No shelf photo attached"}
+              </p>
             </div>
             <p className="text-[11px] tabular-nums text-muted">
               {visit.shelf_photo_sku_count} SKUs ·{" "}

@@ -18,6 +18,7 @@ import {
   MapPointIcon,
   RefreshCircleIcon,
   RouteIcon,
+  SmartphoneIcon,
   UserCheckIcon,
 } from "@solar-icons/react/linear";
 
@@ -39,6 +40,8 @@ import {
   formatDemoTimestamp,
   getDemoTodayDateOnly,
   loadRupyzDemoState,
+  logFieldOutletVisit,
+  onboardGeoTaggedOutlet,
   resetRupyzDemoState,
   RUPYZ_FLOW_LABELS,
   RUPYZ_STAGE_LABELS,
@@ -46,6 +49,7 @@ import {
   saveRupyzDemoState,
   simulateCustomerAcceptQuote,
   simulateCustomerRequestChanges,
+  toggleRepAttendance,
   updateFieldQuoteQuantities,
   type DemoApprover,
   type DemoBeat,
@@ -53,10 +57,13 @@ import {
   type DemoOutlet,
   type DemoSalesRep,
   type DemoOutletVisit,
+  type LogFieldOutletVisitPayload,
+  type OnboardGeoTaggedOutletPayload,
   type RupyzDemoState,
 } from "@/lib/rupyz-demo";
 
 import { QuoteReviewDrawer } from "./quote-review-drawer";
+import { RepMobileSimulator } from "./rep-mobile-simulator";
 import { ShelfPhotoDrawer } from "./shelf-photo-drawer";
 
 type DemoTabId = "orders" | "dsr" | "beats" | "visits";
@@ -170,9 +177,16 @@ export function FieldSalesDemoScreen() {
   const [activeTab, setActiveTab] = useState<DemoTabId>("orders");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
+  const [showMobileSimulator, setShowMobileSimulator] = useState(true);
 
   useEffect(() => {
     setState(loadRupyzDemoState());
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && !window.matchMedia("(min-width: 1280px)").matches) {
+      setShowMobileSimulator(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -220,6 +234,24 @@ export function FieldSalesDemoScreen() {
     );
   }
 
+  function handleToggleAttendance(repId: string): void {
+    setState((current) =>
+      current ? toggleRepAttendance(current, repId) : current,
+    );
+  }
+
+  function handleLogVisit(payload: LogFieldOutletVisitPayload): void {
+    setState((current) =>
+      current ? logFieldOutletVisit(current, payload) : current,
+    );
+  }
+
+  function handleOnboardOutlet(payload: OnboardGeoTaggedOutletPayload): void {
+    setState((current) =>
+      current ? onboardGeoTaggedOutlet(current, payload) : current,
+    );
+  }
+
   function handleResetDemo(): void {
     setState(resetRupyzDemoState());
     setSelectedOrderId(null);
@@ -234,6 +266,14 @@ export function FieldSalesDemoScreen() {
       description="Field rep attendance, beat routing, outlet geo-tagging, and Quote → WhatsApp → Confirmed Order workflow"
       actions={
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant={showMobileSimulator ? "primary" : "secondary"}
+            leadingIcon={SmartphoneIcon}
+            aria-pressed={showMobileSimulator}
+            onClick={() => setShowMobileSimulator((current) => !current)}
+          >
+            Rep Mobile App (.apk Preview)
+          </Button>
           <div className="flex items-center gap-1.5">
             <UserCheckIcon aria-hidden="true" size={16} className="shrink-0 text-muted" />
             <label
@@ -436,7 +476,10 @@ export function FieldSalesDemoScreen() {
             <Button
               size="sm"
               leadingIcon={CheckCircleIcon}
-              onClick={() => setSelectedOrderId(order.id)}
+              onClick={(event) => {
+                event.stopPropagation();
+                setSelectedOrderId(order.id);
+              }}
             >
               Review & Approve
             </Button>
@@ -449,7 +492,10 @@ export function FieldSalesDemoScreen() {
               size="sm"
               variant="secondary"
               leadingIcon={ChatRoundCheckIcon}
-              onClick={() => setSelectedOrderId(order.id)}
+              onClick={(event) => {
+                event.stopPropagation();
+                setSelectedOrderId(order.id);
+              }}
             >
               WhatsApp Preview
             </Button>
@@ -461,7 +507,10 @@ export function FieldSalesDemoScreen() {
             size="sm"
             variant="secondary"
             leadingIcon={DocumentTextIcon}
-            onClick={() => setSelectedOrderId(order.id)}
+            onClick={(event) => {
+              event.stopPropagation();
+              setSelectedOrderId(order.id);
+            }}
           >
             View Order
           </Button>
@@ -489,7 +538,13 @@ export function FieldSalesDemoScreen() {
           <p className="text-ink">{rep.territory}</p>
           <StatusPill
             tone={rep.status === "on_field" ? "healthy" : "neutral"}
-            label={rep.status === "on_field" ? "On Field" : "Day Closed"}
+            label={
+              rep.status === "on_field"
+                ? "On Field"
+                : rep.status === "day_ended"
+                  ? "Day Ended"
+                  : "Not Started"
+            }
           />
         </div>
       ),
@@ -500,13 +555,28 @@ export function FieldSalesDemoScreen() {
       cell: (rep) => (
         <div className="space-y-0.5 tabular-nums text-ink">
           <p>
-            <span className="text-muted">In</span> {formatTimeOnly(rep.punch_in)}
+            <span className="text-muted">In</span>{" "}
+            {rep.start_time ? formatTimeOnly(rep.start_time) : "—"}
           </p>
           <p>
             <span className="text-muted">Out</span>{" "}
-            {rep.punch_out ? formatTimeOnly(rep.punch_out) : "Active"}
+            {rep.end_time
+              ? formatTimeOnly(rep.end_time)
+              : rep.status === "on_field"
+                ? "Active"
+                : "—"}
           </p>
         </div>
+      ),
+    },
+    {
+      id: "visits",
+      header: "Completed Visits",
+      align: "end",
+      cell: (rep) => (
+        <span className="font-medium tabular-nums text-ink">
+          {rep.completed_visits}
+        </span>
       ),
     },
     {
@@ -516,9 +586,9 @@ export function FieldSalesDemoScreen() {
       cell: (rep) => (
         <div>
           <p className="font-medium tabular-nums text-ink">
-            {rep.productive_calls} / {rep.total_calls}
+            {rep.productive_calls} / {rep.scheduled_calls}
           </p>
-          <p className="text-[11px] text-muted">productive / total</p>
+          <p className="text-[11px] text-muted">productive / scheduled</p>
         </div>
       ),
     },
@@ -675,7 +745,7 @@ export function FieldSalesDemoScreen() {
       header: "Check-in / Check-out",
       cell: (visit) => (
         <div className="space-y-0.5 tabular-nums text-ink">
-          <p>{formatDemoTimestamp(visit.checked_in_at)}</p>
+          <p>{formatDemoTimestamp(visit.check_in_at)}</p>
           <p className="text-[11px] text-muted">
             Out {formatDemoTimestamp(visit.checked_out_at)}
           </p>
@@ -686,11 +756,13 @@ export function FieldSalesDemoScreen() {
       id: "distance",
       header: "Check-in Distance",
       cell: (visit) => {
-        const outOfRadius = visit.distance_m > visit.geofence_radius_m;
+        const outOfRadius = visit.geofence_status === "out_of_range";
 
         return (
           <div className="space-y-1">
-            <p className="font-medium tabular-nums text-ink">{visit.distance_m}m</p>
+            <p className="font-medium tabular-nums text-ink">
+              {visit.distance_from_outlet_m}m
+            </p>
             <StatusPill
               tone={outOfRadius ? "critical" : "healthy"}
               label={outOfRadius ? "Out-of-Radius Flagged" : "Within Radius"}
@@ -705,7 +777,13 @@ export function FieldSalesDemoScreen() {
       cell: (visit) => (
         <StatusPill
           tone={visit.outcome === "order_captured" ? "healthy" : "warning"}
-          label={visit.outcome === "order_captured" ? "Order Captured" : "No Order"}
+          label={
+            visit.outcome === "order_captured"
+              ? "Order Captured"
+              : visit.outcome === "follow_up"
+                ? "Follow-Up"
+                : "No Order"
+          }
         />
       ),
     },
@@ -727,16 +805,19 @@ export function FieldSalesDemoScreen() {
     {
       id: "photo",
       header: "Shelf Photo",
-      cell: (visit) => (
-        <Button
-          size="sm"
-          variant="secondary"
-          leadingIcon={CameraIcon}
-          onClick={() => setSelectedVisitId(visit.id)}
-        >
-          View Shelf Photo
-        </Button>
-      ),
+      cell: (visit) =>
+        visit.has_shelf_photo ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            leadingIcon={CameraIcon}
+            onClick={() => setSelectedVisitId(visit.id)}
+          >
+            View Shelf Photo
+          </Button>
+        ) : (
+          <span className="text-[11px] text-muted">No photo</span>
+        ),
     },
   ];
 
@@ -746,13 +827,25 @@ export function FieldSalesDemoScreen() {
     <div className="space-y-5">
       {header}
 
-      <InlineNotice tone="warning" title="Simulated demo data — no backend schema changes">
-        Field reps, outlet geo-tags, quotes and WhatsApp deliveries are seeded in this
-        browser&apos;s sessionStorage. Office approvals and customer replies are simulated
-        locally; use Reset Demo to restore the fixtures.
-      </InlineNotice>
+      <div
+        className={cx(
+          "grid gap-5",
+          showMobileSimulator && "xl:grid-cols-[minmax(0,1fr)_390px]",
+        )}
+      >
+        <div className="min-w-0 space-y-5">
+          <InlineNotice tone="warning" title="Simulated demo data — no backend schema changes">
+            Field reps, outlet geo-tags, quotes and WhatsApp deliveries are seeded in this
+            browser&apos;s sessionStorage. Office approvals and customer replies are simulated
+            locally; use Reset Demo to restore the fixtures.
+          </InlineNotice>
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div
+            className={cx(
+              "grid gap-3 sm:grid-cols-2",
+              showMobileSimulator ? "2xl:grid-cols-4" : "xl:grid-cols-4",
+            )}
+          >
         <KpiCard
           label="Active Reps on Field"
           value={String(activeReps.length)}
@@ -832,6 +925,7 @@ export function FieldSalesDemoScreen() {
           tabs={ORDER_FILTER_TABS}
           defaultTabId="all"
           tabVariant="pills"
+          onRowClick={(order) => setSelectedOrderId(order.id)}
           emptyState={
             <EmptyState
               icon={BillListIcon}
@@ -866,7 +960,7 @@ export function FieldSalesDemoScreen() {
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {beatSummary.map((beat) => {
-              const complete = beat.covered_count >= beat.outlet_count;
+              const complete = beat.visited_count >= beat.outlet_count;
 
               return (
                 <div
@@ -893,7 +987,7 @@ export function FieldSalesDemoScreen() {
                   <div className="mt-3 flex items-center justify-between gap-2 text-[11px]">
                     <span className="text-muted">{beat.day} · {beat.rep_name}</span>
                     <span className="tabular-nums font-medium text-ink">
-                      {beat.covered_count}/{beat.outlet_count} outlets
+                      {beat.visited_count}/{beat.outlet_count} visited
                     </span>
                   </div>
                 </div>
@@ -940,7 +1034,8 @@ export function FieldSalesDemoScreen() {
               visit.outlet_name,
               visit.rep_name,
               visit.no_order_reason ?? "",
-              `${visit.distance_m}m`,
+              visit.notes ?? "",
+              `${visit.distance_from_outlet_m}m`,
             ].join(" ")
           }
           searchPlaceholder="Search outlets, reps or no-order reasons"
@@ -954,6 +1049,19 @@ export function FieldSalesDemoScreen() {
           pageSize={10}
         />
       ) : null}
+        </div>
+
+        {showMobileSimulator ? (
+          <aside aria-label="Field rep mobile app simulator" className="min-w-0 xl:sticky xl:top-4 xl:self-start">
+            <RepMobileSimulator
+              state={state}
+              onToggleAttendance={handleToggleAttendance}
+              onLogVisit={handleLogVisit}
+              onOnboardOutlet={handleOnboardOutlet}
+            />
+          </aside>
+        ) : null}
+      </div>
 
       <QuoteReviewDrawer
         order={selectedOrder}

@@ -50,6 +50,8 @@ export interface DataTableProps<T> {
   /** `segmented` for grouped views, `pills` for single-select quick filters. */
   tabVariant?: DataTableTabVariant;
   filters?: readonly DataTableFilter<T>[];
+  /** Makes every body row clickable and keyboard-activatable. */
+  onRowClick?: (row: T) => void;
   emptyState: ReactNode;
   pageSize?: number;
   maxHeightClassName?: string;
@@ -73,6 +75,7 @@ export function DataTable<T>({
   defaultTabId,
   tabVariant = "segmented",
   filters,
+  onRowClick,
   emptyState,
   pageSize = DEFAULT_PAGE_SIZE,
   maxHeightClassName = "max-h-[65vh]",
@@ -259,7 +262,27 @@ export function DataTable<T>({
               visibleRows.map((row) => (
                 <tr
                   key={getRowId(row)}
-                  className="border-b border-hairline/70 transition-colors last:border-b-0 hover:bg-canvas"
+                  onClick={onRowClick ? () => onRowClick(row) : undefined}
+                  tabIndex={onRowClick ? 0 : undefined}
+                  onKeyDown={
+                    onRowClick
+                      ? (event) => {
+                          if (event.target !== event.currentTarget) {
+                            return;
+                          }
+
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            onRowClick(row);
+                          }
+                        }
+                      : undefined
+                  }
+                  className={cx(
+                    "border-b border-hairline/70 transition-colors last:border-b-0",
+                    onRowClick &&
+                      "cursor-pointer hover:bg-canvas focus-visible:bg-canvas focus-visible:outline-none",
+                  )}
                 >
                   {columns.map((column) => (
                     <td

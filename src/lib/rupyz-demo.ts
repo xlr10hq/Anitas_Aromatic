@@ -49,15 +49,25 @@ export const RUPYZ_STAGE_TONES: Record<DemoApprovalStage, DemoStatusTone> = {
   order_confirmed: "healthy",
 };
 
+export type DemoRepStatus = "not_started" | "on_field" | "day_ended";
+
+export interface DemoGpsPoint {
+  lat: number;
+  lng: number;
+}
+
 export interface DemoSalesRep {
   id: string;
   name: string;
   territory: string;
   phone: string;
-  status: "on_field" | "day_closed";
-  punch_in: string;
-  punch_out: string | null;
-  total_calls: number;
+  status: DemoRepStatus;
+  start_time: string | null;
+  end_time: string | null;
+  start_gps: DemoGpsPoint | null;
+  territory_gps: DemoGpsPoint;
+  scheduled_calls: number;
+  completed_visits: number;
   productive_calls: number;
   lines_per_call: number;
   order_value: number;
@@ -70,21 +80,25 @@ export interface DemoBeat {
   name: string;
   area: string;
   day: string;
+  rep_id: string;
   rep_name: string;
   outlet_count: number;
-  covered_count: number;
+  visited_count: number;
 }
+
+export type DemoOutletType = "Salon" | "Wholesale Retailer" | "Distributor";
 
 export interface DemoOutlet {
   id: string;
   name: string;
-  outlet_type: "Salon" | "Distributor";
+  outlet_type: DemoOutletType;
   rupyz_customer_id: string;
   area: string;
   beat_id: string;
   beat_name: string;
   mapped_distributor: string | null;
   phone: string;
+  gstin: string | null;
   lat: number;
   lng: number;
   geo_verified: boolean;
@@ -92,22 +106,64 @@ export interface DemoOutlet {
   reorder_cycle_days: number;
 }
 
+export type DemoVisitOutcome = "order_captured" | "no_order" | "follow_up";
+export type DemoGeofenceStatus = "in_range" | "out_of_range";
+
 export interface DemoOutletVisit {
   id: string;
   outlet_id: string;
   outlet_name: string;
   rep_name: string;
   visit_date: string;
-  checked_in_at: string;
+  check_in_at: string;
   checked_out_at: string | null;
-  distance_m: number;
+  distance_from_outlet_m: number;
   geofence_radius_m: number;
-  outcome: "order_captured" | "no_order";
+  geofence_status: DemoGeofenceStatus;
+  outcome: DemoVisitOutcome;
   no_order_reason: string | null;
+  has_shelf_photo: boolean;
+  notes: string | null;
   shelf_photo_caption: string;
   shelf_photo_sku_count: number;
   shelf_photo_captured_at: string;
 }
+
+export interface LogFieldOutletVisitPayload {
+  outlet_id: string;
+  rep_id: string;
+  outcome: "no_order" | "follow_up";
+  check_in_at?: string;
+  distance_from_outlet_m: number;
+  no_order_reason: string | null;
+  has_shelf_photo: boolean;
+  notes?: string | null;
+}
+
+export interface OnboardGeoTaggedOutletPayload {
+  name: string;
+  outlet_type: "Salon" | "Wholesale Retailer";
+  phone: string;
+  gstin?: string | null;
+  beat_id: string;
+  default_distributor_name: string;
+  latitude: number;
+  longitude: number;
+}
+
+export const DEMO_DEFAULT_DISTRIBUTORS = [
+  "Moksh Enterprise",
+  "Deccan Beauty Corp",
+] as const;
+
+export const DEMO_NO_ORDER_REASONS = [
+  "Stock Full",
+  "Owner Absent",
+  "Payment Pending",
+  "Price Objection",
+] as const;
+
+export const DEMO_GEOFENCE_RADIUS_M = 150;
 
 export interface DemoFieldOrderItem {
   sku_code: string;
@@ -154,7 +210,7 @@ export interface RupyzDemoState {
   orders: DemoFieldOrder[];
 }
 
-export const RUPYZ_DEMO_STORAGE_KEY = "anita-aromatics:rupyz-demo:v1";
+export const RUPYZ_DEMO_STORAGE_KEY = "anita-aromatics:rupyz-demo:v2";
 
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
@@ -250,14 +306,17 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
 
   const salesReps: DemoSalesRep[] = [
     {
-      id: "rep-rohan-deshmukh",
-      name: "Rohan Deshmukh",
-      territory: "Pune West · Koregaon Park",
+      id: "rep-rahul-patil",
+      name: "Rahul Patil",
+      territory: "Mumbai West",
       phone: "+91 98220 41001",
       status: "on_field",
-      punch_in: at(9, 12),
-      punch_out: null,
-      total_calls: 11,
+      start_time: at(9, 12),
+      end_time: null,
+      start_gps: { lat: 19.0596, lng: 72.8295 },
+      territory_gps: { lat: 19.0596, lng: 72.8295 },
+      scheduled_calls: 11,
+      completed_visits: 3,
       productive_calls: 8,
       lines_per_call: 4.2,
       order_value: 42850,
@@ -267,12 +326,15 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
     {
       id: "rep-sneha-kulkarni",
       name: "Sneha Kulkarni",
-      territory: "Kalyani Nagar · Viman Nagar",
+      territory: "Pune Central",
       phone: "+91 98220 41002",
       status: "on_field",
-      punch_in: at(9, 5),
-      punch_out: null,
-      total_calls: 12,
+      start_time: at(9, 5),
+      end_time: null,
+      start_gps: { lat: 18.5314, lng: 73.8446 },
+      territory_gps: { lat: 18.5314, lng: 73.8446 },
+      scheduled_calls: 12,
+      completed_visits: 3,
       productive_calls: 9,
       lines_per_call: 3.8,
       order_value: 38620,
@@ -280,29 +342,35 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       monthly_achieved: 296500,
     },
     {
-      id: "rep-imran-shaikh",
-      name: "Imran Shaikh",
-      territory: "Baner · Aundh",
-      phone: "+91 98220 41003",
-      status: "on_field",
-      punch_in: at(9, 20),
-      punch_out: null,
-      total_calls: 10,
-      productive_calls: 6,
-      lines_per_call: 3.4,
-      order_value: 27480,
+      id: "rep-karthik-nair",
+      name: "Karthik Nair",
+      territory: "Bengaluru South",
+      phone: "+91 98450 41003",
+      status: "not_started",
+      start_time: null,
+      end_time: null,
+      start_gps: null,
+      territory_gps: { lat: 12.9352, lng: 77.6245 },
+      scheduled_calls: 10,
+      completed_visits: 0,
+      productive_calls: 0,
+      lines_per_call: 0,
+      order_value: 0,
       monthly_target: 350000,
       monthly_achieved: 214900,
     },
     {
-      id: "rep-priya-nair",
-      name: "Priya Nair",
-      territory: "Hadapsar · Magarpatta",
-      phone: "+91 98220 41004",
-      status: "day_closed",
-      punch_in: at(9, 2),
-      punch_out: at(18, 10),
-      total_calls: 11,
+      id: "rep-amit-shah",
+      name: "Amit Shah",
+      territory: "Ahmedabad",
+      phone: "+91 98250 41004",
+      status: "day_ended",
+      start_time: at(9, 2),
+      end_time: at(18, 10),
+      start_gps: { lat: 23.0225, lng: 72.5714 },
+      territory_gps: { lat: 23.0225, lng: 72.5714 },
+      scheduled_calls: 11,
+      completed_visits: 2,
       productive_calls: 7,
       lines_per_call: 2.9,
       order_value: 22140,
@@ -314,39 +382,43 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
   const beats: DemoBeat[] = [
     {
       id: "beat-a",
-      name: "Beat A — Koregaon Park",
-      area: "Koregaon Park & Lane 7",
+      name: "Beat A — Mumbai West",
+      area: "Bandra West & Khar",
       day: "Monday",
-      rep_name: "Rohan Deshmukh",
+      rep_id: "rep-rahul-patil",
+      rep_name: "Rahul Patil",
       outlet_count: 3,
-      covered_count: 2,
+      visited_count: 3,
     },
     {
       id: "beat-b",
-      name: "Beat B — Baner & Aundh",
-      area: "Baner Road & Aundh High Street",
+      name: "Beat B — Pune Central",
+      area: "Koregaon Park & Shivajinagar",
       day: "Tuesday",
-      rep_name: "Imran Shaikh",
+      rep_id: "rep-sneha-kulkarni",
+      rep_name: "Sneha Kulkarni",
       outlet_count: 3,
-      covered_count: 2,
+      visited_count: 3,
     },
     {
       id: "beat-c",
-      name: "Beat C — Kalyani Nagar",
-      area: "Kalyani Nagar & Viman Nagar",
+      name: "Beat C — Bengaluru South",
+      area: "Koramangala & HSR Layout",
       day: "Wednesday",
-      rep_name: "Sneha Kulkarni",
+      rep_id: "rep-karthik-nair",
+      rep_name: "Karthik Nair",
       outlet_count: 2,
-      covered_count: 2,
+      visited_count: 0,
     },
     {
       id: "beat-d",
-      name: "Beat D — Hadapsar",
-      area: "Hadapsar & Magarpatta City",
+      name: "Beat D — Ahmedabad",
+      area: "Prahlad Nagar & SG Highway",
       day: "Thursday",
-      rep_name: "Priya Nair",
+      rep_id: "rep-amit-shah",
+      rep_name: "Amit Shah",
       outlet_count: 2,
-      covered_count: 2,
+      visited_count: 2,
     },
   ];
 
@@ -356,13 +428,14 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       name: "Glow Studio Salon",
       outlet_type: "Salon",
       rupyz_customer_id: "RZ-CUST-1042",
-      area: "Koregaon Park",
+      area: "Bandra West",
       beat_id: "beat-a",
-      beat_name: "Beat A — Koregaon Park",
-      mapped_distributor: "Pune Beauty Distributors",
+      beat_name: "Beat A — Mumbai West",
+      mapped_distributor: "Moksh Enterprise",
       phone: "+91 98230 51042",
-      lat: 18.5362,
-      lng: 73.8939,
+      gstin: "27AAECG1234K1Z5",
+      lat: 19.0607,
+      lng: 72.8314,
       geo_verified: true,
       last_order_date: dateOnlyDaysAgo(now, 12),
       reorder_cycle_days: 30,
@@ -372,13 +445,14 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       name: "Serene Skin & Hair Clinic",
       outlet_type: "Salon",
       rupyz_customer_id: "RZ-CUST-1043",
-      area: "Koregaon Park",
+      area: "Khar West",
       beat_id: "beat-a",
-      beat_name: "Beat A — Koregaon Park",
-      mapped_distributor: "Pune Beauty Distributors",
+      beat_name: "Beat A — Mumbai West",
+      mapped_distributor: "Deccan Beauty Corp",
       phone: "+91 98230 51043",
-      lat: 18.538,
-      lng: 73.8912,
+      gstin: "27AAFCS5678L1Z2",
+      lat: 19.0677,
+      lng: 72.8362,
       geo_verified: true,
       last_order_date: dateOnlyDaysAgo(now, 5),
       reorder_cycle_days: 30,
@@ -388,15 +462,33 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       name: "Bloom Beauty Lounge",
       outlet_type: "Salon",
       rupyz_customer_id: "RZ-CUST-1078",
-      area: "Baner",
-      beat_id: "beat-b",
-      beat_name: "Beat B — Baner & Aundh",
-      mapped_distributor: "Deccan Salon Supply",
+      area: "Bandra Linking Road",
+      beat_id: "beat-a",
+      beat_name: "Beat A — Mumbai West",
+      mapped_distributor: "Moksh Enterprise",
       phone: "+91 98230 51078",
-      lat: 18.559,
-      lng: 73.7868,
+      gstin: "27AAFCB9012M1Z8",
+      lat: 19.0645,
+      lng: 72.8335,
       geo_verified: true,
       last_order_date: dateOnlyDaysAgo(now, 34),
+      reorder_cycle_days: 30,
+    },
+    {
+      id: "outlet-naturals-koregaon",
+      name: "Naturals Koregaon Park",
+      outlet_type: "Salon",
+      rupyz_customer_id: "RZ-CUST-1109",
+      area: "Koregaon Park",
+      beat_id: "beat-b",
+      beat_name: "Beat B — Pune Central",
+      mapped_distributor: "Moksh Enterprise",
+      phone: "+91 98230 51109",
+      gstin: "27AABCN3456P1Z1",
+      lat: 18.5362,
+      lng: 73.8941,
+      geo_verified: true,
+      last_order_date: dateOnlyDaysAgo(now, 9),
       reorder_cycle_days: 30,
     },
     {
@@ -404,13 +496,14 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       name: "Aundh Glow Bar",
       outlet_type: "Salon",
       rupyz_customer_id: "RZ-CUST-1081",
-      area: "Aundh",
+      area: "Shivajinagar",
       beat_id: "beat-b",
-      beat_name: "Beat B — Baner & Aundh",
-      mapped_distributor: "Deccan Salon Supply",
+      beat_name: "Beat B — Pune Central",
+      mapped_distributor: "Deccan Beauty Corp",
       phone: "+91 98230 51081",
-      lat: 18.5679,
-      lng: 73.8075,
+      gstin: "27AAICA7821Q1Z4",
+      lat: 18.5314,
+      lng: 73.847,
       geo_verified: true,
       last_order_date: dateOnlyDaysAgo(now, 18),
       reorder_cycle_days: 30,
@@ -420,171 +513,236 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       name: "Viman Nagar Beauty Hub",
       outlet_type: "Salon",
       rupyz_customer_id: "RZ-CUST-1104",
-      area: "Viman Nagar",
-      beat_id: "beat-c",
-      beat_name: "Beat C — Kalyani Nagar",
-      mapped_distributor: "Pune Beauty Distributors",
+      area: "Kalyani Nagar",
+      beat_id: "beat-b",
+      beat_name: "Beat B — Pune Central",
+      mapped_distributor: "Deccan Beauty Corp",
       phone: "+91 98230 51104",
-      lat: 18.5679,
-      lng: 73.9143,
+      gstin: "27AAGCV4510R1Z9",
+      lat: 18.5487,
+      lng: 73.9066,
       geo_verified: true,
       last_order_date: dateOnlyDaysAgo(now, 41),
       reorder_cycle_days: 30,
     },
     {
-      id: "outlet-naturals-kalyani",
-      name: "Naturals Kalyani Nagar",
+      id: "outlet-koramangala-glow",
+      name: "Koramangala Glow Studio",
       outlet_type: "Salon",
-      rupyz_customer_id: "RZ-CUST-1109",
-      area: "Kalyani Nagar",
+      rupyz_customer_id: "RZ-CUST-1151",
+      area: "Koramangala",
       beat_id: "beat-c",
-      beat_name: "Beat C — Kalyani Nagar",
-      mapped_distributor: "Pune Beauty Distributors",
-      phone: "+91 98230 51109",
-      lat: 18.5487,
-      lng: 73.9066,
+      beat_name: "Beat C — Bengaluru South",
+      mapped_distributor: "Deccan Beauty Corp",
+      phone: "+91 98450 51151",
+      gstin: "29AAECK8811S1Z3",
+      lat: 12.9352,
+      lng: 77.6245,
       geo_verified: true,
-      last_order_date: dateOnlyDaysAgo(now, 9),
+      last_order_date: dateOnlyDaysAgo(now, 14),
       reorder_cycle_days: 30,
     },
     {
-      id: "outlet-magarpatta-studio",
-      name: "Magarpatta Skin Studio",
+      id: "outlet-hsr-studio",
+      name: "HSR Skin & Hair Studio",
       outlet_type: "Salon",
-      rupyz_customer_id: "RZ-CUST-1132",
-      area: "Magarpatta City",
-      beat_id: "beat-d",
-      beat_name: "Beat D — Hadapsar",
-      mapped_distributor: "Deccan Salon Supply",
-      phone: "+91 98230 51132",
-      lat: 18.5089,
-      lng: 73.926,
+      rupyz_customer_id: "RZ-CUST-1158",
+      area: "HSR Layout",
+      beat_id: "beat-c",
+      beat_name: "Beat C — Bengaluru South",
+      mapped_distributor: "Moksh Enterprise",
+      phone: "+91 98450 51158",
+      gstin: "29AAHCH2290T1Z7",
+      lat: 12.9116,
+      lng: 77.6474,
       geo_verified: false,
-      last_order_date: dateOnlyDaysAgo(now, 16),
+      last_order_date: dateOnlyDaysAgo(now, 36),
       reorder_cycle_days: 30,
     },
     {
-      id: "outlet-deccan-distributors",
-      name: "Deccan Aroma Distributors",
+      id: "outlet-prahlad-nagar-hub",
+      name: "Prahlad Nagar Beauty Hub",
+      outlet_type: "Salon",
+      rupyz_customer_id: "RZ-CUST-1171",
+      area: "Prahlad Nagar",
+      beat_id: "beat-d",
+      beat_name: "Beat D — Ahmedabad",
+      mapped_distributor: "Moksh Enterprise",
+      phone: "+91 98250 51171",
+      gstin: "24AAJCP5520U1Z6",
+      lat: 23.0125,
+      lng: 72.5102,
+      geo_verified: true,
+      last_order_date: dateOnlyDaysAgo(now, 18),
+      reorder_cycle_days: 30,
+    },
+    {
+      id: "outlet-sg-highway-distributors",
+      name: "SG Highway Aroma Distributors",
       outlet_type: "Distributor",
       rupyz_customer_id: "RZ-CUST-2007",
-      area: "Hadapsar",
+      area: "SG Highway",
       beat_id: "beat-d",
-      beat_name: "Beat D — Hadapsar",
+      beat_name: "Beat D — Ahmedabad",
       mapped_distributor: null,
-      phone: "+91 98230 52007",
-      lat: 18.5012,
-      lng: 73.9184,
+      phone: "+91 98250 52007",
+      gstin: "24AAKCS7788V1Z0",
+      lat: 23.0342,
+      lng: 72.5074,
       geo_verified: true,
       last_order_date: dateOnlyDaysAgo(now, 2),
       reorder_cycle_days: 30,
     },
   ];
 
+  const createSeedVisit = (
+    input: Omit<DemoOutletVisit, "visit_date" | "geofence_radius_m" | "geofence_status">,
+  ): DemoOutletVisit => ({
+    ...input,
+    visit_date: today,
+    geofence_radius_m: DEMO_GEOFENCE_RADIUS_M,
+    geofence_status:
+      input.distance_from_outlet_m <= DEMO_GEOFENCE_RADIUS_M ? "in_range" : "out_of_range",
+  });
+
   const visits: DemoOutletVisit[] = [
-    {
+    createSeedVisit({
       id: "visit-01",
       outlet_id: "outlet-glow-studio",
       outlet_name: "Glow Studio Salon",
-      rep_name: "Rohan Deshmukh",
-      visit_date: today,
-      checked_in_at: at(10, 5),
+      rep_name: "Rahul Patil",
+      check_in_at: at(10, 5),
       checked_out_at: at(10, 32),
-      distance_m: 42,
-      geofence_radius_m: 100,
+      distance_from_outlet_m: 42,
       outcome: "order_captured",
       no_order_reason: null,
+      has_shelf_photo: true,
+      notes: "Serum and face wash shelf fully front-facing.",
       shelf_photo_caption:
         "Anita's Aromatics shelf — 6 facings, Vitamin C Serum and Kumkumadi Face Wash front-facing.",
       shelf_photo_sku_count: 6,
       shelf_photo_captured_at: at(10, 12),
-    },
-    {
+    }),
+    createSeedVisit({
       id: "visit-02",
       outlet_id: "outlet-serene-clinic",
       outlet_name: "Serene Skin & Hair Clinic",
-      rep_name: "Rohan Deshmukh",
-      visit_date: today,
-      checked_in_at: at(11, 10),
+      rep_name: "Rahul Patil",
+      check_in_at: at(11, 10),
       checked_out_at: at(11, 35),
-      distance_m: 58,
-      geofence_radius_m: 100,
+      distance_from_outlet_m: 58,
       outcome: "order_captured",
       no_order_reason: null,
+      has_shelf_photo: true,
+      notes: "Combo kit display confirmed at the treatment-room reception.",
       shelf_photo_caption:
         "Treatment-room display — Glow Ritual Combo Kit and Rosehip Face Oil visible on the retail shelf.",
       shelf_photo_sku_count: 5,
       shelf_photo_captured_at: at(11, 16),
-    },
-    {
+    }),
+    createSeedVisit({
       id: "visit-03",
       outlet_id: "outlet-bloom-lounge",
       outlet_name: "Bloom Beauty Lounge",
-      rep_name: "Imran Shaikh",
-      visit_date: today,
-      checked_in_at: at(10, 20),
+      rep_name: "Rahul Patil",
+      check_in_at: at(10, 20),
       checked_out_at: at(10, 48),
-      distance_m: 310,
-      geofence_radius_m: 100,
+      distance_from_outlet_m: 310,
       outcome: "no_order",
       no_order_reason:
-        "Owner unavailable — salon closed for renovation until next week.",
+        "Owner Absent — salon closed for renovation until next week.",
+      has_shelf_photo: true,
+      notes: "Remote check-in flagged; exterior shutter photo attached.",
       shelf_photo_caption:
         "Locked shutter — exterior visit photo captured for geo-audit trail.",
       shelf_photo_sku_count: 0,
       shelf_photo_captured_at: at(10, 24),
-    },
-    {
+    }),
+    createSeedVisit({
       id: "visit-04",
       outlet_id: "outlet-aundh-glow",
       outlet_name: "Aundh Glow Bar",
-      rep_name: "Imran Shaikh",
-      visit_date: today,
-      checked_in_at: at(12, 5),
+      rep_name: "Sneha Kulkarni",
+      check_in_at: at(12, 5),
       checked_out_at: at(12, 28),
-      distance_m: 65,
-      geofence_radius_m: 100,
+      distance_from_outlet_m: 65,
       outcome: "no_order",
-      no_order_reason: "Existing stock sufficient for the next 3 weeks.",
+      no_order_reason: "Stock Full — existing stock sufficient for the next 3 weeks.",
+      has_shelf_photo: true,
+      notes: "Shelf audit captured for reorder follow-up next month.",
       shelf_photo_caption:
         "Shelf audit — 4 SKUs, low serum stock, scrub jars need front-facing rotation.",
       shelf_photo_sku_count: 4,
       shelf_photo_captured_at: at(12, 11),
-    },
-    {
+    }),
+    createSeedVisit({
       id: "visit-05",
       outlet_id: "outlet-viman-hub",
       outlet_name: "Viman Nagar Beauty Hub",
       rep_name: "Sneha Kulkarni",
-      visit_date: today,
-      checked_in_at: at(10, 15),
+      check_in_at: at(10, 15),
       checked_out_at: at(10, 40),
-      distance_m: 74,
-      geofence_radius_m: 100,
+      distance_from_outlet_m: 74,
       outcome: "order_captured",
       no_order_reason: null,
+      has_shelf_photo: true,
+      notes: "Shelf front-facing check passed.",
       shelf_photo_caption:
         "Reception shelf — 7 facings, Coffee Body Scrub and Hydrating Toner fully stocked.",
       shelf_photo_sku_count: 7,
       shelf_photo_captured_at: at(10, 21),
-    },
-    {
+    }),
+    createSeedVisit({
       id: "visit-06",
-      outlet_id: "outlet-naturals-kalyani",
-      outlet_name: "Naturals Kalyani Nagar",
+      outlet_id: "outlet-naturals-koregaon",
+      outlet_name: "Naturals Koregaon Park",
       rep_name: "Sneha Kulkarni",
-      visit_date: today,
-      checked_in_at: at(11, 20),
+      check_in_at: at(11, 20),
       checked_out_at: at(11, 52),
-      distance_m: 88,
-      geofence_radius_m: 100,
+      distance_from_outlet_m: 88,
       outcome: "no_order",
-      no_order_reason: "Manager requested a revised scheme sheet before ordering.",
+      no_order_reason: "Price Objection — manager requested a revised scheme sheet.",
+      has_shelf_photo: true,
+      notes: "Glow Ritual Kit display confirmed near billing desk.",
       shelf_photo_caption:
         "Shelf audit — 8 facings, Glow Ritual Kit display confirmed near billing desk.",
       shelf_photo_sku_count: 8,
       shelf_photo_captured_at: at(11, 27),
-    },
+    }),
+    createSeedVisit({
+      id: "visit-07",
+      outlet_id: "outlet-prahlad-nagar-hub",
+      outlet_name: "Prahlad Nagar Beauty Hub",
+      rep_name: "Amit Shah",
+      check_in_at: at(11, 5),
+      checked_out_at: at(11, 28),
+      distance_from_outlet_m: 52,
+      outcome: "order_captured",
+      no_order_reason: null,
+      has_shelf_photo: true,
+      notes: "Shelf checked before distributor dispatch.",
+      shelf_photo_caption:
+        "Display shelf — 5 facings, Saffron Radiance Cream and Rose Water Toner fully stocked.",
+      shelf_photo_sku_count: 5,
+      shelf_photo_captured_at: at(11, 11),
+    }),
+    createSeedVisit({
+      id: "visit-08",
+      outlet_id: "outlet-sg-highway-distributors",
+      outlet_name: "SG Highway Aroma Distributors",
+      rep_name: "Amit Shah",
+      check_in_at: at(12, 10),
+      checked_out_at: at(12, 36),
+      distance_from_outlet_m: 96,
+      outcome: "follow_up",
+      no_order_reason: "Payment Pending — previous invoice settlement awaited.",
+      has_shelf_photo: true,
+      notes: "Distributor requested a revised price list on the next visit.",
+      shelf_photo_caption:
+        "Distributor shelf — 6 SKUs stacked for Ahmedabad salon dispatches.",
+      shelf_photo_sku_count: 6,
+      shelf_photo_captured_at: at(12, 16),
+    }),
   ];
 
   const orders: DemoFieldOrder[] = [
@@ -593,11 +751,11 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       order_number: null,
       rupyz_order_id: "RZ-ORD-99041",
       order_date: today,
-      rep_name: "Rohan Deshmukh",
+      rep_name: "Rahul Patil",
       outlet_name: "Glow Studio Salon",
       customer_phone: "+91 98230 51042",
       order_flow: "secondary_salon",
-      fulfilled_by_distributor: "Pune Beauty Distributors",
+      fulfilled_by_distributor: "Moksh Enterprise",
       items: [
         {
           sku_code: "AA-SER-30",
@@ -633,7 +791,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       whatsapp_confirmation_sent_at: null,
       change_request_note: null,
       rep_notes:
-        "Owner wants the serum and face oil before the weekend rush. Confirm delivery through Pune Beauty Distributors.",
+        "Owner wants the serum and face oil before the weekend rush. Confirm delivery through Moksh Enterprise.",
     }),
     createSeedOrder({
       quote_number: "QT-2026-0413",
@@ -641,10 +799,10 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       rupyz_order_id: "RZ-ORD-99042",
       order_date: today,
       rep_name: "Sneha Kulkarni",
-      outlet_name: "Naturals Kalyani Nagar",
+      outlet_name: "Naturals Koregaon Park",
       customer_phone: "+91 98230 51109",
       order_flow: "secondary_salon",
-      fulfilled_by_distributor: "Pune Beauty Distributors",
+      fulfilled_by_distributor: "Moksh Enterprise",
       items: [
         {
           sku_code: "AA-CRM-50",
@@ -679,11 +837,11 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       order_number: null,
       rupyz_order_id: "RZ-ORD-99043",
       order_date: today,
-      rep_name: "Rohan Deshmukh",
+      rep_name: "Rahul Patil",
       outlet_name: "Serene Skin & Hair Clinic",
       customer_phone: "+91 98230 51043",
       order_flow: "secondary_salon",
-      fulfilled_by_distributor: "Pune Beauty Distributors",
+      fulfilled_by_distributor: "Deccan Beauty Corp",
       items: [
         {
           sku_code: "AA-KIT-GLOW",
@@ -725,11 +883,11 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       order_number: null,
       rupyz_order_id: "RZ-ORD-99044",
       order_date: today,
-      rep_name: "Imran Shaikh",
+      rep_name: "Sneha Kulkarni",
       outlet_name: "Aundh Glow Bar",
       customer_phone: "+91 98230 51081",
       order_flow: "secondary_salon",
-      fulfilled_by_distributor: "Deccan Salon Supply",
+      fulfilled_by_distributor: "Deccan Beauty Corp",
       items: [
         {
           sku_code: "AA-SCR-100",
@@ -768,7 +926,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       outlet_name: "Viman Nagar Beauty Hub",
       customer_phone: "+91 98230 51104",
       order_flow: "secondary_salon",
-      fulfilled_by_distributor: "Pune Beauty Distributors",
+      fulfilled_by_distributor: "Deccan Beauty Corp",
       items: [
         {
           sku_code: "AA-CRM-50",
@@ -804,11 +962,11 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       order_number: "ORD-2026-0887",
       rupyz_order_id: "RZ-ORD-99046",
       order_date: today,
-      rep_name: "Imran Shaikh",
+      rep_name: "Rahul Patil",
       outlet_name: "Bloom Beauty Lounge",
       customer_phone: "+91 98230 51078",
       order_flow: "secondary_salon",
-      fulfilled_by_distributor: "Deccan Salon Supply",
+      fulfilled_by_distributor: "Moksh Enterprise",
       items: [
         {
           sku_code: "AA-SER-30",
@@ -837,18 +995,18 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       whatsapp_confirmation_sent_at: at(9, 43),
       change_request_note: null,
       rep_notes:
-        "Owner confirmed for Saturday morning delivery through Deccan Salon Supply.",
+        "Owner confirmed for Saturday morning delivery through Moksh Enterprise.",
     }),
     createSeedOrder({
       quote_number: "QT-2026-0402",
       order_number: "ORD-2026-0888",
       rupyz_order_id: "RZ-ORD-99047",
       order_date: today,
-      rep_name: "Priya Nair",
-      outlet_name: "Magarpatta Skin Studio",
-      customer_phone: "+91 98230 51132",
+      rep_name: "Amit Shah",
+      outlet_name: "Prahlad Nagar Beauty Hub",
+      customer_phone: "+91 98250 51171",
       order_flow: "secondary_salon",
-      fulfilled_by_distributor: "Deccan Salon Supply",
+      fulfilled_by_distributor: "Moksh Enterprise",
       items: [
         {
           sku_code: "AA-KIT-GLOW",
@@ -890,9 +1048,9 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       order_number: "ORD-2026-0889",
       rupyz_order_id: "RZ-ORD-99048",
       order_date: today,
-      rep_name: "Rohan Deshmukh",
-      outlet_name: "Deccan Aroma Distributors",
-      customer_phone: "+91 98230 52007",
+      rep_name: "Amit Shah",
+      outlet_name: "SG Highway Aroma Distributors",
+      customer_phone: "+91 98250 52007",
       order_flow: "primary_distributor",
       fulfilled_by_distributor: null,
       items: [
@@ -931,7 +1089,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       whatsapp_confirmation_sent_at: at(9, 16),
       change_request_note: null,
       rep_notes:
-        "Primary distributor replenishment for Pune West salons; dispatch from Main Office.",
+        "Primary distributor replenishment for Ahmedabad salons; dispatch from Main Office.",
     }),
     createSeedOrder({
       quote_number: "QT-2026-0404",
@@ -942,7 +1100,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       outlet_name: "Viman Nagar Beauty Hub",
       customer_phone: "+91 98230 51104",
       order_flow: "secondary_salon",
-      fulfilled_by_distributor: "Pune Beauty Distributors",
+      fulfilled_by_distributor: "Deccan Beauty Corp",
       items: [
         {
           sku_code: "AA-SCR-100",
@@ -1170,6 +1328,198 @@ export function updateFieldQuoteQuantities(
       net_amount: items.reduce((total, item) => total + item.line_total, 0),
     };
   });
+}
+
+/**
+ * One-tap field attendance: `not_started → on_field` stamps start time and
+ * territory GPS; `on_field → day_ended` stamps end time.
+ */
+export function toggleRepAttendance(
+  state: RupyzDemoState,
+  repId: string,
+): RupyzDemoState {
+  const now = new Date().toISOString();
+  let changed = false;
+
+  const salesReps = state.salesReps.map((rep) => {
+    if (rep.id !== repId) {
+      return rep;
+    }
+
+    if (rep.status === "not_started") {
+      changed = true;
+      return {
+        ...rep,
+        status: "on_field" as const,
+        start_time: now,
+        start_gps: { ...rep.territory_gps },
+      };
+    }
+
+    if (rep.status === "on_field") {
+      changed = true;
+      return {
+        ...rep,
+        status: "day_ended" as const,
+        end_time: now,
+      };
+    }
+
+    return rep;
+  });
+
+  return changed ? { ...state, salesReps } : state;
+}
+
+function nextVisitId(visits: readonly DemoOutletVisit[]): string {
+  let index = visits.length + 1;
+  let id = `visit-${String(index).padStart(2, "0")}`;
+
+  while (visits.some((visit) => visit.id === id)) {
+    index += 1;
+    id = `visit-${String(index).padStart(2, "0")}`;
+  }
+
+  return id;
+}
+
+/**
+ * Logs a rep's field visit from the mobile simulator and rolls the counters
+ * shown on Anita's DSR and Beat tables.
+ */
+export function logFieldOutletVisit(
+  state: RupyzDemoState,
+  payload: LogFieldOutletVisitPayload,
+): RupyzDemoState {
+  const outlet = state.outlets.find((item) => item.id === payload.outlet_id);
+  const rep = state.salesReps.find((item) => item.id === payload.rep_id);
+
+  if (!outlet || !rep) {
+    return state;
+  }
+
+  const checkInAt = payload.check_in_at ?? new Date().toISOString();
+  const rawDistance = Number.isFinite(payload.distance_from_outlet_m)
+    ? Math.max(0, Math.round(payload.distance_from_outlet_m))
+    : 0;
+  const geofenceStatus: DemoGeofenceStatus =
+    rawDistance <= DEMO_GEOFENCE_RADIUS_M ? "in_range" : "out_of_range";
+  const reason = payload.no_order_reason?.trim() || null;
+  const note = payload.notes?.trim() || null;
+  const visit: DemoOutletVisit = {
+    id: nextVisitId(state.visits),
+    outlet_id: outlet.id,
+    outlet_name: outlet.name,
+    rep_name: rep.name,
+    visit_date: getDemoTodayDateOnly(new Date(checkInAt)),
+    check_in_at: checkInAt,
+    checked_out_at: null,
+    distance_from_outlet_m: rawDistance,
+    geofence_radius_m: DEMO_GEOFENCE_RADIUS_M,
+    geofence_status: geofenceStatus,
+    outcome: payload.outcome,
+    no_order_reason: reason,
+    has_shelf_photo: payload.has_shelf_photo,
+    notes: note,
+    shelf_photo_caption: payload.has_shelf_photo
+      ? `Shelf photo proof captured at ${outlet.name}.`
+      : "No shelf photo attached to this visit.",
+    shelf_photo_sku_count: 0,
+    shelf_photo_captured_at: checkInAt,
+  };
+
+  const salesReps = state.salesReps.map((item) =>
+    item.id === rep.id
+      ? { ...item, completed_visits: item.completed_visits + 1 }
+      : item,
+  );
+  const beats = state.beats.map((beat) =>
+    beat.id === outlet.beat_id
+      ? { ...beat, visited_count: beat.visited_count + 1 }
+      : beat,
+  );
+
+  return {
+    ...state,
+    salesReps,
+    beats,
+    visits: [...state.visits, visit],
+  };
+}
+
+function nextRupyzCustomerId(outlets: readonly DemoOutlet[]): string {
+  let sequence = 1099;
+
+  while (outlets.some((outlet) => outlet.rupyz_customer_id === `RPZ-CUST-${sequence}`)) {
+    sequence += 1;
+  }
+
+  return `RPZ-CUST-${sequence}`;
+}
+
+function nextOutletId(outlets: readonly DemoOutlet[], name: string): string {
+  const slug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "outlet";
+  let id = `outlet-${slug}`;
+  let suffix = 2;
+
+  while (outlets.some((outlet) => outlet.id === id)) {
+    id = `outlet-${slug}-${suffix}`;
+    suffix += 1;
+  }
+
+  return id;
+}
+
+/**
+ * Onboards a geo-tagged outlet from the rep app, links it to the chosen beat
+ * and distributor, and increments the beat's outlet count.
+ */
+export function onboardGeoTaggedOutlet(
+  state: RupyzDemoState,
+  payload: OnboardGeoTaggedOutletPayload,
+): RupyzDemoState {
+  const name = payload.name.trim();
+  const beat = state.beats.find((item) => item.id === payload.beat_id);
+
+  if (
+    !name ||
+    !beat ||
+    !Number.isFinite(payload.latitude) ||
+    !Number.isFinite(payload.longitude)
+  ) {
+    return state;
+  }
+
+  const outlet: DemoOutlet = {
+    id: nextOutletId(state.outlets, name),
+    name,
+    outlet_type: payload.outlet_type,
+    rupyz_customer_id: nextRupyzCustomerId(state.outlets),
+    area: beat.area,
+    beat_id: beat.id,
+    beat_name: beat.name,
+    mapped_distributor: payload.default_distributor_name.trim() || null,
+    phone: payload.phone.trim(),
+    gstin: payload.gstin?.trim() || null,
+    lat: payload.latitude,
+    lng: payload.longitude,
+    geo_verified: true,
+    last_order_date: getDemoTodayDateOnly(),
+    reorder_cycle_days: 30,
+  };
+  const beats = state.beats.map((item) =>
+    item.id === beat.id ? { ...item, outlet_count: item.outlet_count + 1 } : item,
+  );
+
+  return {
+    ...state,
+    beats,
+    outlets: [...state.outlets, outlet],
+  };
 }
 
 export function buildQuoteWhatsAppMessage(order: DemoFieldOrder): string {
