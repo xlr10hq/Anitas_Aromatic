@@ -36,6 +36,7 @@ import { cx } from "@/lib/cx";
 import { formatDateOnly, formatInr } from "@/lib/masters";
 import {
   approveFieldQuote,
+  createFieldQuoteFromMobile,
   DEMO_APPROVERS,
   formatDemoTimestamp,
   getDemoTodayDateOnly,
@@ -51,6 +52,7 @@ import {
   simulateCustomerRequestChanges,
   toggleRepAttendance,
   updateFieldQuoteQuantities,
+  type CreateFieldQuoteFromMobilePayload,
   type DemoApprover,
   type DemoBeat,
   type DemoFieldOrder,
@@ -250,6 +252,32 @@ export function FieldSalesDemoScreen() {
     setState((current) =>
       current ? onboardGeoTaggedOutlet(current, payload) : current,
     );
+  }
+
+  function handleCreateMobileQuote(
+    payload: CreateFieldQuoteFromMobilePayload,
+  ): { orderId: string; quoteNumber: string } | null {
+    if (!state) {
+      return null;
+    }
+
+    const nextState = createFieldQuoteFromMobile(state, payload);
+
+    if (nextState === state) {
+      return null;
+    }
+
+    const created = nextState.orders[0];
+
+    if (!created) {
+      return null;
+    }
+
+    setState(nextState);
+    setActiveTab("orders");
+    setSelectedOrderId(created.id);
+
+    return { orderId: created.id, quoteNumber: created.quote_number };
   }
 
   function handleResetDemo(): void {
@@ -606,7 +634,7 @@ export function FieldSalesDemoScreen() {
       align: "end",
       cell: (rep) => (
         <span className="font-medium tabular-nums text-ink">
-          {formatInr(rep.order_value)}
+          {formatInr(rep.today_order_value)}
         </span>
       ),
     },
@@ -776,13 +804,19 @@ export function FieldSalesDemoScreen() {
       header: "Outcome",
       cell: (visit) => (
         <StatusPill
-          tone={visit.outcome === "order_captured" ? "healthy" : "warning"}
+          tone={
+            visit.outcome === "order_captured" || visit.outcome === "order_booked"
+              ? "healthy"
+              : "warning"
+          }
           label={
             visit.outcome === "order_captured"
               ? "Order Captured"
-              : visit.outcome === "follow_up"
-                ? "Follow-Up"
-                : "No Order"
+              : visit.outcome === "order_booked"
+                ? "Order Booked"
+                : visit.outcome === "follow_up"
+                  ? "Follow-Up"
+                  : "No Order"
           }
         />
       ),
@@ -1058,6 +1092,7 @@ export function FieldSalesDemoScreen() {
               onToggleAttendance={handleToggleAttendance}
               onLogVisit={handleLogVisit}
               onOnboardOutlet={handleOnboardOutlet}
+              onCreateQuote={handleCreateMobileQuote}
             />
           </aside>
         ) : null}
@@ -1065,6 +1100,12 @@ export function FieldSalesDemoScreen() {
 
       <QuoteReviewDrawer
         order={selectedOrder}
+        outlet={
+          selectedOrder
+            ? (state.outlets.find((outlet) => outlet.name === selectedOrder.outlet_name) ??
+              null)
+            : null
+        }
         actingAdmin={actingAdmin}
         onClose={() => setSelectedOrderId(null)}
         onApprove={handleApprove}

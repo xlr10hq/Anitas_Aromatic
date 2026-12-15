@@ -71,6 +71,7 @@ export interface DemoSalesRep {
   productive_calls: number;
   lines_per_call: number;
   order_value: number;
+  today_order_value: number;
   monthly_target: number;
   monthly_achieved: number;
 }
@@ -97,6 +98,7 @@ export interface DemoOutlet {
   beat_id: string;
   beat_name: string;
   mapped_distributor: string | null;
+  default_distributor_name: string | null;
   phone: string;
   gstin: string | null;
   lat: number;
@@ -106,7 +108,7 @@ export interface DemoOutlet {
   reorder_cycle_days: number;
 }
 
-export type DemoVisitOutcome = "order_captured" | "no_order" | "follow_up";
+export type DemoVisitOutcome = "order_captured" | "order_booked" | "no_order" | "follow_up";
 export type DemoGeofenceStatus = "in_range" | "out_of_range";
 
 export interface DemoOutletVisit {
@@ -165,6 +167,147 @@ export const DEMO_NO_ORDER_REASONS = [
 
 export const DEMO_GEOFENCE_RADIUS_M = 150;
 
+export interface DemoCatalogSku {
+  sku_code: string;
+  product_name: string;
+  unit_price: number;
+  main_office_stock: number;
+  distributor_stock: number;
+  scheme_code: string | null;
+  scheme_name: string | null;
+  buy_qty: number | null;
+  free_qty: number | null;
+}
+
+export const DEMO_CATALOG_SKUS: readonly DemoCatalogSku[] = [
+  {
+    sku_code: "AA-SER-30",
+    product_name: "Vitamin C Brightening Serum 30ml",
+    unit_price: 1299,
+    main_office_stock: 84,
+    distributor_stock: 26,
+    scheme_code: "Scheme-013",
+    scheme_name: "Buy 6 Get 1 Free",
+    buy_qty: 6,
+    free_qty: 1,
+  },
+  {
+    sku_code: "AA-OIL-50",
+    product_name: "Rosehip Glow Face Oil 50ml",
+    unit_price: 899,
+    main_office_stock: 62,
+    distributor_stock: 18,
+    scheme_code: "Scheme-004",
+    scheme_name: "Buy 10 Get 1 Free",
+    buy_qty: 10,
+    free_qty: 1,
+  },
+  {
+    sku_code: "AA-FW-100",
+    product_name: "Kumkumadi Face Wash 100ml",
+    unit_price: 549,
+    main_office_stock: 120,
+    distributor_stock: 40,
+    scheme_code: "Scheme-013",
+    scheme_name: "Buy 6 Get 1 Free",
+    buy_qty: 6,
+    free_qty: 1,
+  },
+  {
+    sku_code: "AA-CRM-50",
+    product_name: "Saffron Radiance Cream 50ml",
+    unit_price: 1099,
+    main_office_stock: 58,
+    distributor_stock: 20,
+    scheme_code: "Scheme-004",
+    scheme_name: "Buy 10 Get 1 Free",
+    buy_qty: 10,
+    free_qty: 1,
+  },
+  {
+    sku_code: "AA-KIT-GLOW",
+    product_name: "Glow Ritual Combo Kit",
+    unit_price: 2499,
+    main_office_stock: 24,
+    distributor_stock: 8,
+    scheme_code: null,
+    scheme_name: null,
+    buy_qty: null,
+    free_qty: null,
+  },
+  {
+    sku_code: "AA-MSK-100",
+    product_name: "Multani Mitti Clay Mask 100ml",
+    unit_price: 449,
+    main_office_stock: 95,
+    distributor_stock: 30,
+    scheme_code: "Scheme-004",
+    scheme_name: "Buy 10 Get 1 Free",
+    buy_qty: 10,
+    free_qty: 1,
+  },
+  {
+    sku_code: "AA-SCR-100",
+    product_name: "Coffee Body Scrub 100ml",
+    unit_price: 599,
+    main_office_stock: 76,
+    distributor_stock: 22,
+    scheme_code: "Scheme-013",
+    scheme_name: "Buy 6 Get 1 Free",
+    buy_qty: 6,
+    free_qty: 1,
+  },
+  {
+    sku_code: "AA-TON-100",
+    product_name: "Rose Water Hydrating Toner 100ml",
+    unit_price: 399,
+    main_office_stock: 140,
+    distributor_stock: 44,
+    scheme_code: "Scheme-013",
+    scheme_name: "Buy 6 Get 1 Free",
+    buy_qty: 6,
+    free_qty: 1,
+  },
+];
+
+export const DEMO_CATALOG = DEMO_CATALOG_SKUS;
+
+export interface DemoOutletRoute {
+  order_flow: DemoOrderFlow;
+  distributor_name: string;
+}
+
+export function resolveDemoOutletRoute(outlet: DemoOutlet): DemoOutletRoute {
+  if (outlet.outlet_type === "Distributor") {
+    return { order_flow: "primary_distributor", distributor_name: "Main Office" };
+  }
+
+  const distributorName =
+    outlet.default_distributor_name ??
+    outlet.mapped_distributor ??
+    DEMO_DEFAULT_DISTRIBUTORS[0];
+
+  return {
+    order_flow: "secondary_salon",
+    distributor_name: distributorName,
+  };
+}
+
+export interface MobileQuoteLinePayload {
+  sku_code: string;
+  billed_qty: number;
+}
+
+export interface CreateFieldQuoteFromMobilePayload {
+  outlet_id: string;
+  rep_id: string;
+  lines: ReadonlyArray<MobileQuoteLinePayload>;
+  distance_from_outlet_m?: number;
+  geofence_status?: DemoGeofenceStatus;
+  check_in_at?: string;
+  notes?: string | null;
+}
+
 export interface DemoFieldOrderItem {
   sku_code: string;
   product_name: string;
@@ -210,7 +353,7 @@ export interface RupyzDemoState {
   orders: DemoFieldOrder[];
 }
 
-export const RUPYZ_DEMO_STORAGE_KEY = "anita-aromatics:rupyz-demo:v2";
+export const RUPYZ_DEMO_STORAGE_KEY = "anita-aromatics:rupyz-demo:v3";
 
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
@@ -320,6 +463,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       productive_calls: 8,
       lines_per_call: 4.2,
       order_value: 42850,
+      today_order_value: 42850,
       monthly_target: 450000,
       monthly_achieved: 318400,
     },
@@ -338,6 +482,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       productive_calls: 9,
       lines_per_call: 3.8,
       order_value: 38620,
+      today_order_value: 38620,
       monthly_target: 400000,
       monthly_achieved: 296500,
     },
@@ -356,6 +501,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       productive_calls: 0,
       lines_per_call: 0,
       order_value: 0,
+      today_order_value: 0,
       monthly_target: 350000,
       monthly_achieved: 214900,
     },
@@ -374,6 +520,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       productive_calls: 7,
       lines_per_call: 2.9,
       order_value: 22140,
+      today_order_value: 22140,
       monthly_target: 300000,
       monthly_achieved: 248300,
     },
@@ -432,6 +579,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-a",
       beat_name: "Beat A — Mumbai West",
       mapped_distributor: "Moksh Enterprise",
+      default_distributor_name: "Moksh Enterprise",
       phone: "+91 98230 51042",
       gstin: "27AAECG1234K1Z5",
       lat: 19.0607,
@@ -449,6 +597,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-a",
       beat_name: "Beat A — Mumbai West",
       mapped_distributor: "Deccan Beauty Corp",
+      default_distributor_name: "Deccan Beauty Corp",
       phone: "+91 98230 51043",
       gstin: "27AAFCS5678L1Z2",
       lat: 19.0677,
@@ -466,6 +615,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-a",
       beat_name: "Beat A — Mumbai West",
       mapped_distributor: "Moksh Enterprise",
+      default_distributor_name: "Moksh Enterprise",
       phone: "+91 98230 51078",
       gstin: "27AAFCB9012M1Z8",
       lat: 19.0645,
@@ -483,6 +633,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-b",
       beat_name: "Beat B — Pune Central",
       mapped_distributor: "Moksh Enterprise",
+      default_distributor_name: "Moksh Enterprise",
       phone: "+91 98230 51109",
       gstin: "27AABCN3456P1Z1",
       lat: 18.5362,
@@ -500,6 +651,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-b",
       beat_name: "Beat B — Pune Central",
       mapped_distributor: "Deccan Beauty Corp",
+      default_distributor_name: "Deccan Beauty Corp",
       phone: "+91 98230 51081",
       gstin: "27AAICA7821Q1Z4",
       lat: 18.5314,
@@ -517,6 +669,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-b",
       beat_name: "Beat B — Pune Central",
       mapped_distributor: "Deccan Beauty Corp",
+      default_distributor_name: "Deccan Beauty Corp",
       phone: "+91 98230 51104",
       gstin: "27AAGCV4510R1Z9",
       lat: 18.5487,
@@ -534,6 +687,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-c",
       beat_name: "Beat C — Bengaluru South",
       mapped_distributor: "Deccan Beauty Corp",
+      default_distributor_name: "Deccan Beauty Corp",
       phone: "+91 98450 51151",
       gstin: "29AAECK8811S1Z3",
       lat: 12.9352,
@@ -551,6 +705,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-c",
       beat_name: "Beat C — Bengaluru South",
       mapped_distributor: "Moksh Enterprise",
+      default_distributor_name: "Moksh Enterprise",
       phone: "+91 98450 51158",
       gstin: "29AAHCH2290T1Z7",
       lat: 12.9116,
@@ -568,6 +723,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-d",
       beat_name: "Beat D — Ahmedabad",
       mapped_distributor: "Moksh Enterprise",
+      default_distributor_name: "Moksh Enterprise",
       phone: "+91 98250 51171",
       gstin: "24AAJCP5520U1Z6",
       lat: 23.0125,
@@ -585,6 +741,7 @@ export function createInitialRupyzDemoState(): RupyzDemoState {
       beat_id: "beat-d",
       beat_name: "Beat D — Ahmedabad",
       mapped_distributor: null,
+      default_distributor_name: null,
       phone: "+91 98250 52007",
       gstin: "24AAKCS7788V1Z0",
       lat: 23.0342,
@@ -1503,6 +1660,7 @@ export function onboardGeoTaggedOutlet(
     beat_id: beat.id,
     beat_name: beat.name,
     mapped_distributor: payload.default_distributor_name.trim() || null,
+    default_distributor_name: payload.default_distributor_name.trim() || null,
     phone: payload.phone.trim(),
     gstin: payload.gstin?.trim() || null,
     lat: payload.latitude,
@@ -1519,6 +1677,196 @@ export function onboardGeoTaggedOutlet(
     ...state,
     beats,
     outlets: [...state.outlets, outlet],
+  };
+}
+
+function nextQuoteNumber(orders: readonly DemoFieldOrder[]): string {
+  let max = 413;
+
+  for (const order of orders) {
+    const match = order.quote_number.match(/^QT-2026-(\d+)$/);
+
+    if (match) {
+      max = Math.max(max, Number(match[1]));
+    }
+  }
+
+  return `QT-2026-${String(max + 1).padStart(4, "0")}`;
+}
+
+function nextRupyzOrderId(orders: readonly DemoFieldOrder[]): string {
+  let sequence = 99041 + orders.length;
+
+  while (orders.some((order) => order.rupyz_order_id === `RZ-ORD-${sequence}`)) {
+    sequence += 1;
+  }
+
+  return `RZ-ORD-${sequence}`;
+}
+
+/**
+ * Books a mobile quote from the rep app: applies active Buy X Get Y schemes,
+ * routes the order to the mapped distributor or Main Office, logs an
+ * `order_booked` visit and rolls the rep's live DSR counters.
+ */
+export function createFieldQuoteFromMobile(
+  state: RupyzDemoState,
+  payload: CreateFieldQuoteFromMobilePayload,
+): RupyzDemoState {
+  const outlet = state.outlets.find((item) => item.id === payload.outlet_id);
+  const rep = state.salesReps.find((item) => item.id === payload.rep_id);
+
+  if (!outlet || !rep) {
+    return state;
+  }
+
+  const catalogBySku = new Map(
+    DEMO_CATALOG_SKUS.map((sku) => [sku.sku_code, sku] as const),
+  );
+  const requestedQuantities = new Map<string, number>();
+
+  for (const line of payload.lines) {
+    if (!catalogBySku.has(line.sku_code)) {
+      continue;
+    }
+
+    const qty = sanitizeQuantity(line.billed_qty);
+
+    if (qty <= 0) {
+      continue;
+    }
+
+    requestedQuantities.set(
+      line.sku_code,
+      (requestedQuantities.get(line.sku_code) ?? 0) + qty,
+    );
+  }
+
+  const items: DemoFieldOrderItem[] = [];
+
+  for (const [skuCode, billedQty] of requestedQuantities) {
+    const sku = catalogBySku.get(skuCode);
+
+    if (!sku || billedQty <= 0) {
+      continue;
+    }
+
+    const buyQty = sku.buy_qty ?? 0;
+    const schemeFreeQty = sku.free_qty ?? 0;
+    const freeQty =
+      buyQty > 0 && schemeFreeQty > 0
+        ? Math.floor(billedQty / buyQty) * schemeFreeQty
+        : 0;
+
+    items.push({
+      sku_code: sku.sku_code,
+      product_name: sku.product_name,
+      billed_qty: billedQty,
+      free_qty: freeQty,
+      unit_price: sku.unit_price,
+      ...(sku.scheme_code ? { scheme_code: sku.scheme_code } : {}),
+      line_total: billedQty * sku.unit_price,
+    });
+  }
+
+  if (items.length === 0) {
+    return state;
+  }
+
+  const now = new Date().toISOString();
+  const checkInAt = payload.check_in_at ?? now;
+  const orderDate = getDemoTodayDateOnly(new Date(checkInAt));
+  const distanceM = Number.isFinite(payload.distance_from_outlet_m)
+    ? Math.max(0, Math.round(payload.distance_from_outlet_m ?? 0))
+    : 42;
+  const computedGeofenceStatus: DemoGeofenceStatus =
+    distanceM <= DEMO_GEOFENCE_RADIUS_M ? "in_range" : "out_of_range";
+  const geofenceStatus = payload.geofence_status ?? computedGeofenceStatus;
+  const route = resolveDemoOutletRoute(outlet);
+  const quoteNumber = nextQuoteNumber(state.orders);
+  const billedUnits = items.reduce((total, item) => total + item.billed_qty, 0);
+  const freeUnits = items.reduce((total, item) => total + item.free_qty, 0);
+  const netAmount = items.reduce((total, item) => total + item.line_total, 0);
+  const schemeCodes = Array.from(
+    new Set(
+      items
+        .map((item) => item.scheme_code)
+        .filter((code): code is string => Boolean(code)),
+    ),
+  );
+  const order: DemoFieldOrder = {
+    id: `order-${quoteNumber.toLowerCase()}`,
+    quote_number: quoteNumber,
+    order_number: null,
+    rupyz_order_id: nextRupyzOrderId(state.orders),
+    order_date: orderDate,
+    rep_name: rep.name,
+    outlet_name: outlet.name,
+    customer_phone: outlet.phone,
+    order_flow: route.order_flow,
+    fulfilled_by_distributor:
+      route.order_flow === "primary_distributor" ? "Main Office" : route.distributor_name,
+    items,
+    billed_units: billedUnits,
+    free_units: freeUnits,
+    scheme_code: schemeCodes.length > 0 ? schemeCodes.join(" + ") : null,
+    net_amount: netAmount,
+    approval_stage: "pending_admin_approval",
+    approved_by_name: null,
+    approved_by_role: null,
+    approved_at: null,
+    whatsapp_quote_sent_at: null,
+    customer_accepted_at: null,
+    whatsapp_confirmation_sent_at: null,
+    change_request_note: null,
+    rep_notes:
+      payload.notes?.trim() ||
+      `Quote captured from Anita Field mobile app at ${outlet.name}.`,
+  };
+  const visit: DemoOutletVisit = {
+    id: nextVisitId(state.visits),
+    outlet_id: outlet.id,
+    outlet_name: outlet.name,
+    rep_name: rep.name,
+    visit_date: orderDate,
+    check_in_at: checkInAt,
+    checked_out_at: null,
+    distance_from_outlet_m: distanceM,
+    geofence_radius_m: DEMO_GEOFENCE_RADIUS_M,
+    geofence_status: geofenceStatus,
+    outcome: "order_booked",
+    no_order_reason: null,
+    has_shelf_photo: false,
+    notes: `Quote ${quoteNumber} booked: ${billedUnits} billed + ${freeUnits} free units.`,
+    shelf_photo_caption: "Quote captured on mobile; no shelf photo attached.",
+    shelf_photo_sku_count: 0,
+    shelf_photo_captured_at: checkInAt,
+  };
+
+  const salesReps = state.salesReps.map((item) =>
+    item.id === rep.id
+      ? {
+          ...item,
+          completed_visits: item.completed_visits + 1,
+          productive_calls: item.productive_calls + 1,
+          lines_per_call: Number((item.lines_per_call + items.length).toFixed(1)),
+          order_value: item.order_value + netAmount,
+          today_order_value: item.today_order_value + netAmount,
+        }
+      : item,
+  );
+  const beats = state.beats.map((beat) =>
+    beat.id === outlet.beat_id
+      ? { ...beat, visited_count: beat.visited_count + 1 }
+      : beat,
+  );
+
+  return {
+    ...state,
+    salesReps,
+    beats,
+    visits: [...state.visits, visit],
+    orders: [order, ...state.orders],
   };
 }
 

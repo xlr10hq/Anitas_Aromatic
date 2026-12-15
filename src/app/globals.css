@@ -210,7 +210,9 @@
 /* Mobile rail: off-canvas below lg, pinned above it. Logical so RTL mirrors. */
 .sidebar-panel {
   transform: translateX(-100%);
-  transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition:
+    transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    width 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 [dir="rtl"] .sidebar-panel {

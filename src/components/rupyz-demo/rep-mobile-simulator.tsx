@@ -4,6 +4,8 @@ import { useState } from "react";
 import type { Icon } from "@solar-icons/react/lib/types";
 import {
   AddCircleIcon,
+  AddIcon,
+  AltArrowLeftIcon,
   BagIcon,
   ChartIcon,
   CheckCircleIcon,
@@ -11,6 +13,7 @@ import {
   CloseCircleIcon,
   LockKeyholeIcon,
   MapPointIcon,
+  MinusIcon,
   ShopIcon,
   SmartphoneIcon,
 } from "@solar-icons/react/linear";
@@ -28,9 +31,13 @@ import { StatusPill } from "@/components/ui/status-pill";
 import { cx } from "@/lib/cx";
 import { formatInr } from "@/lib/masters";
 import {
+  DEMO_CATALOG_SKUS,
   DEMO_DEFAULT_DISTRIBUTORS,
   DEMO_NO_ORDER_REASONS,
   formatDemoTimestamp,
+  resolveDemoOutletRoute,
+  type CreateFieldQuoteFromMobilePayload,
+  type DemoCatalogSku,
   type DemoOutlet,
   type DemoOutletVisit,
   type DemoRepStatus,
@@ -113,6 +120,9 @@ export interface RepMobileSimulatorProps {
   onToggleAttendance: (repId: string) => void;
   onLogVisit: (payload: LogFieldOutletVisitPayload) => void;
   onOnboardOutlet: (payload: OnboardGeoTaggedOutletPayload) => void;
+  onCreateQuote: (
+    payload: CreateFieldQuoteFromMobilePayload,
+  ) => { orderId: string; quoteNumber: string } | null;
   className?: string;
 }
 
@@ -125,6 +135,7 @@ export function RepMobileSimulator({
   onToggleAttendance,
   onLogVisit,
   onOnboardOutlet,
+  onCreateQuote,
   className,
 }: RepMobileSimulatorProps) {
   const initialRepId = state.salesReps[0]?.id ?? "";
@@ -141,7 +152,9 @@ export function RepMobileSimulator({
   const [attachShelfPhoto, setAttachShelfPhoto] = useState(false);
   const [visitNote, setVisitNote] = useState("");
   const [visitError, setVisitError] = useState<string | null>(null);
-  const [captureQuoteNotice, setCaptureQuoteNotice] = useState<string | null>(null);
+  const [quoteBuilderOpen, setQuoteBuilderOpen] = useState(false);
+  const [quoteQuantities, setQuoteQuantities] = useState<Record<string, number>>({});
+  const [quoteError, setQuoteError] = useState<string | null>(null);
 
   const [outletName, setOutletName] = useState("");
   const [buyerType, setBuyerType] = useState<BuyerType>("Salon");
@@ -179,6 +192,29 @@ export function RepMobileSimulator({
       ? (selectedRep.monthly_achieved / selectedRep.monthly_target) * 100
       : 0;
   const clampedTargetPct = Math.min(100, Math.max(0, Math.round(targetPct)));
+  const selectedOutletRoute = selectedOutlet
+    ? resolveDemoOutletRoute(selectedOutlet)
+    : null;
+  const isPrimaryOutlet = selectedOutletRoute?.order_flow === "primary_distributor";
+  const quoteLines = DEMO_CATALOG_SKUS.map((sku) => {
+    const availableStock = isPrimaryOutlet
+      ? sku.main_office_stock
+      : sku.distributor_stock;
+    const qty = quoteQuantities[sku.sku_code] ?? 0;
+    const freeQty =
+      sku.buy_qty && sku.free_qty ? Math.floor(qty / sku.buy_qty) * sku.free_qty : 0;
+
+    return {
+      sku,
+      availableStock,
+      qty,
+      freeQty,
+      lineTotal: qty * sku.unit_price,
+    };
+  });
+  const quoteBilledUnits = quoteLines.reduce((total, line) => total + line.qty, 0);
+  const quoteFreeUnits = quoteLines.reduce((total, line) => total + line.freeQty, 0);
+  const quoteNetAmount = quoteLines.reduce((total, line) => total + line.lineTotal, 0);
 
   function handleRepChange(repId: string): void {
     setSelectedRepId(repId);
@@ -192,7 +228,9 @@ export function RepMobileSimulator({
     setAttachShelfPhoto(false);
     setVisitNote("");
     setVisitError(null);
-    setCaptureQuoteNotice(null);
+    setQuoteBuilderOpen(false);
+    setQuoteQuantities({});
+    setQuoteError(null);
     setNotice(null);
     setOutletFormError(null);
     setGpsPin(null);
@@ -205,7 +243,9 @@ export function RepMobileSimulator({
     setAttachShelfPhoto(false);
     setVisitNote("");
     setVisitError(null);
-    setCaptureQuoteNotice(null);
+    setQuoteBuilderOpen(false);
+    setQuoteQuantities({});
+    setQuoteError(null);
     setNotice(null);
   }
 
@@ -233,12 +273,78 @@ export function RepMobileSimulator({
     setNoOrderReason("");
     setAttachShelfPhoto(false);
     setVisitNote("");
-    setCaptureQuoteNotice(null);
+    setQuoteBuilderOpen(false);
+    setQuoteQuantities({});
+    setQuoteError(null);
     setNotice({
       title: "Visit logged",
       body: `${selectedOutlet.name} synced to Anita's Visit & Geofence Audit${
         attachShelfPhoto ? " with shelf photo proof." : "."
       }`,
+    });
+  }
+
+  function adjustQuoteQuantity(sku: DemoCatalogSku, delta: number): void {
+    if (!selectedOutlet) {
+      return;
+    }
+
+    const route = resolveDemoOutletRoute(selectedOutlet);
+    const availableStock =
+      route.order_flow === "primary_distributor"
+        ? sku.main_office_stock
+        : sku.distributor_stock;
+
+    setQuoteQuantities((current) => {
+      const currentQty = current[sku.sku_code] ?? 0;
+      const nextQty = Math.min(availableStock, Math.max(0, currentQty + delta));
+      const next = { ...current };
+
+      if (nextQty <= 0) {
+        delete next[sku.sku_code];
+      } else {
+        next[sku.sku_code] = nextQty;
+      }
+
+      return next;
+    });
+    setQuoteError(null);
+  }
+
+  function handleSubmitQuote(): void {
+    if (!selectedOutlet) {
+      return;
+    }
+
+    const lines = DEMO_CATALOG_SKUS.map((sku) => ({
+      sku_code: sku.sku_code,
+      billed_qty: quoteQuantities[sku.sku_code] ?? 0,
+    })).filter((line) => line.billed_qty > 0);
+
+    if (lines.length === 0) {
+      setQuoteError("Add at least one SKU to submit a quote.");
+      return;
+    }
+
+    const result = onCreateQuote({
+      outlet_id: selectedOutlet.id,
+      rep_id: selectedRep.id,
+      lines,
+      distance_from_outlet_m: distanceMode === "salon" ? 42 : 310,
+    });
+
+    if (!result) {
+      setQuoteError("Could not submit the quote. Please try again.");
+      return;
+    }
+
+    setQuoteBuilderOpen(false);
+    setQuoteQuantities({});
+    setQuoteError(null);
+    setVisitError(null);
+    setNotice({
+      title: "Quote submitted for office approval",
+      body: `${result.quoteNumber} for ${selectedOutlet.name} is at the top of Anita's approval queue.`,
     });
   }
 
@@ -513,7 +619,9 @@ export function RepMobileSimulator({
                       onClick={() => {
                         setSelectedOutletId(null);
                         setVisitError(null);
-                        setCaptureQuoteNotice(null);
+                        setQuoteBuilderOpen(false);
+                        setQuoteQuantities({});
+                        setQuoteError(null);
                         setNotice(null);
                       }}
                       className="grid size-7 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-elevated hover:text-ink"
@@ -586,83 +694,226 @@ export function RepMobileSimulator({
                     </div>
                   </div>
 
-                  <div className="space-y-2.5 border-t border-hairline pt-3">
-                    <p className="text-[11px] font-medium uppercase tracking-wider text-muted">
-                      Log No-Order + Shelf Photo Proof
-                    </p>
-                    <FormField
-                      label="No-Order Reason"
-                      htmlFor="rep-no-order-reason"
-                      required
-                    >
-                      <SelectInput
-                        id="rep-no-order-reason"
-                        value={noOrderReason}
-                        onChange={(event) => {
-                          setNoOrderReason(event.target.value);
-                          setVisitError(null);
+                  {quoteBuilderOpen ? (
+                    <div className="space-y-3 border-t border-hairline pt-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-medium uppercase tracking-wider text-muted">
+                            Mobile Quote Builder
+                          </p>
+                          <p className="mt-1 truncate text-[13px] font-medium text-ink">
+                            {selectedOutlet.name}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          leadingIcon={AltArrowLeftIcon}
+                          onClick={() => {
+                            setQuoteBuilderOpen(false);
+                            setQuoteError(null);
+                          }}
+                        >
+                          Back
+                        </Button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] font-medium text-ink">
+                          {isPrimaryOutlet
+                            ? "Primary → Main Office"
+                            : `Secondary → ${selectedOutletRoute?.distributor_name ?? "Distributor"}`}
+                        </span>
+                        <StatusPill
+                          tone={distanceMode === "salon" ? "healthy" : "critical"}
+                          label={
+                            distanceMode === "salon"
+                              ? "In Range · 42m"
+                              : "Out-of-Radius · 310m"
+                          }
+                        />
+                      </div>
+
+                      <div className="space-y-2">
+                        {quoteLines.map(({ sku, availableStock, qty, freeQty }) => (
+                          <div
+                            key={sku.sku_code}
+                            className="space-y-1.5 rounded-xl border border-hairline bg-surface p-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[12px] font-medium text-ink">
+                                  {sku.product_name}
+                                </p>
+                                <p className="text-[10px] tabular-nums text-muted">
+                                  {sku.sku_code} · {formatInr(sku.unit_price)}
+                                </p>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease quantity for ${sku.product_name}`}
+                                  title={`Decrease ${sku.product_name}`}
+                                  disabled={qty <= 0}
+                                  onClick={() => adjustQuoteQuantity(sku, -1)}
+                                  className="grid size-7 place-items-center rounded-lg border border-hairline bg-canvas text-muted transition-colors hover:bg-elevated hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                                >
+                                  <MinusIcon aria-hidden="true" size={14} />
+                                </button>
+                                <span className="w-7 text-center text-[12px] font-medium tabular-nums text-ink">
+                                  {qty}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Add quantity for ${sku.product_name}`}
+                                  title={`Add ${sku.product_name}`}
+                                  disabled={qty >= availableStock}
+                                  onClick={() => adjustQuoteQuantity(sku, 1)}
+                                  className="grid size-7 place-items-center rounded-lg border border-hairline bg-canvas text-muted transition-colors hover:bg-elevated hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+                                >
+                                  <AddIcon aria-hidden="true" size={14} />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                              <span className="tabular-nums text-muted">
+                                Available stock:{" "}
+                                <span className="font-medium text-ink">{availableStock}</span>{" "}
+                                (
+                                {isPrimaryOutlet
+                                  ? "Main Office"
+                                  : `${selectedOutletRoute?.distributor_name ?? "Distributor"} stock`}
+                                )
+                              </span>
+                              {sku.scheme_code && sku.scheme_name ? (
+                                <span className="rounded-full border border-hairline bg-canvas px-2 py-0.5 text-[10px] text-muted">
+                                  {sku.scheme_code} · {sku.scheme_name}
+                                </span>
+                              ) : null}
+                            </div>
+
+                            {freeQty > 0 && sku.scheme_code ? (
+                              <p className="inline-flex rounded-full border border-status-healthy-line bg-status-healthy-soft px-2 py-0.5 text-[10px] font-medium tabular-nums text-status-healthy">
+                                +{freeQty} Free • {sku.scheme_code}
+                              </p>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+
+                      {quoteError ? (
+                        <p role="alert" className="text-[11px] leading-5 text-status-critical">
+                          {quoteError}
+                        </p>
+                      ) : null}
+
+                      <div className="sticky bottom-0 z-10 space-y-2 rounded-xl border border-hairline bg-surface p-2.5 shadow-sm">
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                          <div>
+                            <p className="text-[10px] leading-4 text-muted">Billed Units</p>
+                            <p className="text-[13px] font-semibold tabular-nums text-ink">
+                              {quoteBilledUnits}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] leading-4 text-muted">Free Units</p>
+                            <p className="text-[13px] font-semibold tabular-nums text-ink">
+                              {quoteFreeUnits}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] leading-4 text-muted">Net Quote ₹</p>
+                            <p className="text-[13px] font-semibold tabular-nums text-ink">
+                              {formatInr(quoteNetAmount)}
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          fullWidth
+                          size="sm"
+                          leadingIcon={CheckCircleIcon}
+                          disabled={quoteBilledUnits === 0}
+                          onClick={handleSubmitQuote}
+                        >
+                          Submit Quote for Office Approval
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 border-t border-hairline pt-3">
+                      <p className="text-[11px] font-medium uppercase tracking-wider text-muted">
+                        Log No-Order + Shelf Photo Proof
+                      </p>
+                      <FormField
+                        label="No-Order Reason"
+                        htmlFor="rep-no-order-reason"
+                        required
+                      >
+                        <SelectInput
+                          id="rep-no-order-reason"
+                          value={noOrderReason}
+                          onChange={(event) => {
+                            setNoOrderReason(event.target.value);
+                            setVisitError(null);
+                          }}
+                        >
+                          <option value="">Select a mandatory reason</option>
+                          {DEMO_NO_ORDER_REASONS.map((reason) => (
+                            <option key={reason} value={reason}>
+                              {reason}
+                            </option>
+                          ))}
+                        </SelectInput>
+                      </FormField>
+
+                      <ToggleField
+                        id="rep-shelf-photo-proof"
+                        label="Attach Shelf Photo Proof"
+                        description="Simulate a shelf photo attached to this visit audit."
+                        checked={attachShelfPhoto}
+                        onCheckedChange={setAttachShelfPhoto}
+                      />
+
+                      <FormField label="Optional Note" htmlFor="rep-visit-note">
+                        <TextArea
+                          id="rep-visit-note"
+                          value={visitNote}
+                          onChange={(event) => setVisitNote(event.target.value)}
+                          className="min-h-20"
+                          placeholder="Add context for Anita's visit audit"
+                        />
+                      </FormField>
+
+                      {visitError ? (
+                        <p role="alert" className="text-[11px] leading-5 text-status-critical">
+                          {visitError}
+                        </p>
+                      ) : null}
+
+                      <Button
+                        fullWidth
+                        size="sm"
+                        leadingIcon={CheckCircleIcon}
+                        onClick={handleLogNoOrder}
+                      >
+                        Log No-Order Visit
+                      </Button>
+                      <Button
+                        fullWidth
+                        size="sm"
+                        variant="secondary"
+                        leadingIcon={BagIcon}
+                        onClick={() => {
+                          setQuoteBuilderOpen(true);
+                          setQuoteError(null);
+                          setNotice(null);
                         }}
                       >
-                        <option value="">Select a mandatory reason</option>
-                        {DEMO_NO_ORDER_REASONS.map((reason) => (
-                          <option key={reason} value={reason}>
-                            {reason}
-                          </option>
-                        ))}
-                      </SelectInput>
-                    </FormField>
-
-                    <ToggleField
-                      id="rep-shelf-photo-proof"
-                      label="Attach Shelf Photo Proof"
-                      description="Simulate a shelf photo attached to this visit audit."
-                      checked={attachShelfPhoto}
-                      onCheckedChange={setAttachShelfPhoto}
-                    />
-
-                    <FormField label="Optional Note" htmlFor="rep-visit-note">
-                      <TextArea
-                        id="rep-visit-note"
-                        value={visitNote}
-                        onChange={(event) => setVisitNote(event.target.value)}
-                        className="min-h-20"
-                        placeholder="Add context for Anita's visit audit"
-                      />
-                    </FormField>
-
-                    {visitError ? (
-                      <p role="alert" className="text-[11px] leading-5 text-status-critical">
-                        {visitError}
-                      </p>
-                    ) : null}
-
-                    <Button
-                      fullWidth
-                      size="sm"
-                      leadingIcon={CheckCircleIcon}
-                      onClick={handleLogNoOrder}
-                    >
-                      Log No-Order Visit
-                    </Button>
-                    <Button
-                      fullWidth
-                      size="sm"
-                      variant="secondary"
-                      leadingIcon={BagIcon}
-                      onClick={() =>
-                        setCaptureQuoteNotice(
-                          "SKU and scheme booking will be wired to this button in Demo Sprint 3.",
-                        )
-                      }
-                    >
-                      Capture Quote (Next: Sprint 3)
-                    </Button>
-                    {captureQuoteNotice ? (
-                      <InlineNotice tone="neutral" title="Quote capture preview">
-                        {captureQuoteNotice}
-                      </InlineNotice>
-                    ) : null}
-                  </div>
+                        Capture Quote
+                      </Button>
+                    </div>
+                  )}
                 </section>
               ) : null}
             </div>
@@ -854,7 +1105,7 @@ export function RepMobileSimulator({
                 />
                 <MetricTile
                   label="Today's Quote Value (₹)"
-                  value={formatInr(selectedRep.order_value)}
+                  value={formatInr(selectedRep.today_order_value)}
                   className="col-span-2"
                 />
               </div>

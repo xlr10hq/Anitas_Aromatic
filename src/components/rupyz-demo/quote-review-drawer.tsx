@@ -24,8 +24,10 @@ import {
   RUPYZ_STAGE_TONES,
   type DemoApprover,
   type DemoFieldOrder,
+  type DemoOutlet,
 } from "@/lib/rupyz-demo";
 
+import { DistributorLoadSheet } from "./distributor-load-sheet";
 import { WhatsAppPreviewCard } from "./whatsapp-preview-card";
 
 const DEFAULT_CHANGE_NOTE =
@@ -33,6 +35,7 @@ const DEFAULT_CHANGE_NOTE =
 
 export interface QuoteReviewDrawerProps {
   order: DemoFieldOrder | null;
+  outlet?: DemoOutlet | null;
   actingAdmin: DemoApprover;
   onClose: () => void;
   onApprove: (orderId: string, approver: DemoApprover) => void;
@@ -73,6 +76,7 @@ function AuditStep({ icon, title, detail, done }: AuditStepProps) {
 /** Right-anchored quote approval and WhatsApp customer simulator drawer. */
 export function QuoteReviewDrawer({
   order,
+  outlet = null,
   actingAdmin,
   onClose,
   onApprove,
@@ -375,6 +379,10 @@ export function QuoteReviewDrawer({
             {order.rep_notes || "No rep notes captured for this quote."}
           </p>
         </section>
+
+        {order.order_flow === "secondary_salon" && order.fulfilled_by_distributor ? (
+          <DistributorLoadSheet order={order} outlet={outlet} />
+        ) : null}
 
         <section className="space-y-2">
           <h3 className="text-[13px] font-medium text-ink">Approval Audit Trail</h3>
