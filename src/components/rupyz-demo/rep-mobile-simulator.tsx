@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Icon } from "@solar-icons/react/lib/types";
 import {
   AddCircleIcon,
   AddIcon,
   AltArrowLeftIcon,
   BagIcon,
+  BatteryFullIcon,
   ChartIcon,
   CheckCircleIcon,
   ClockCircleIcon,
@@ -15,7 +16,9 @@ import {
   MapPointIcon,
   MinusIcon,
   ShopIcon,
+  SignalIcon,
   SmartphoneIcon,
+  WiFiIcon,
 } from "@solar-icons/react/linear";
 
 import { Button } from "@/components/ui/button";
@@ -77,6 +80,12 @@ function formatClock(value: string | null): string {
     minute: "2-digit",
     hour12: false,
   }).format(date);
+}
+
+function formatMobileStatusClock(date: Date): string {
+  const hours = date.getHours() % 12 || 12;
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${hours}:${minutes}`;
 }
 
 function daysSinceDateOnly(value: string): number {
@@ -144,6 +153,7 @@ export function RepMobileSimulator({
   const [selectedRepId, setSelectedRepId] = useState(initialRepId);
   const [mobileTab, setMobileTab] = useState<MobileTab>("beat");
   const [notice, setNotice] = useState<NoticeState | null>(null);
+  const [statusClock, setStatusClock] = useState("9:30");
 
   const [selectedOutletId, setSelectedOutletId] = useState<string | null>(null);
   const [distanceMode, setDistanceMode] = useState<DistanceMode>("salon");
@@ -165,6 +175,16 @@ export function RepMobileSimulator({
   );
   const [gpsPin, setGpsPin] = useState<{ lat: number; lng: number } | null>(null);
   const [outletFormError, setOutletFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    function updateClock() {
+      setStatusClock(formatMobileStatusClock(new Date()));
+    }
+
+    updateClock();
+    const timer = window.setInterval(updateClock, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const selectedRep =
     state.salesReps.find((rep) => rep.id === selectedRepId) ?? state.salesReps[0];
@@ -406,19 +426,60 @@ export function RepMobileSimulator({
   }
 
   return (
-    <div className={cx("mx-auto w-full max-w-[390px]", className)}>
-      <div className="flex h-[min(760px,calc(100vh-7rem))] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-hairline bg-surface shadow-drawer">
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-canvas px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <SmartphoneIcon aria-hidden="true" size={14} className="shrink-0 text-muted" />
-            <p className="truncate text-[11px] font-medium text-ink">
-              Anita Field .apk • Offline-Ready
-            </p>
-          </div>
-          <span className="shrink-0 rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted">
-            Preview
-          </span>
-        </div>
+    <div
+      className={cx(
+        "relative mx-auto h-[720px] max-h-[82vh] w-[340px] shrink-0 sm:w-[360px]",
+        className,
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className="absolute -start-[3px] top-[110px] z-10 h-7 w-[3px] rounded-full bg-[var(--device-button)] shadow-[inset_0_0_0_1px_var(--device-edge)]"
+      />
+      <span
+        aria-hidden="true"
+        className="absolute -start-[3px] top-[155px] z-10 h-12 w-[3px] rounded-full bg-[var(--device-button)] shadow-[inset_0_0_0_1px_var(--device-edge)]"
+      />
+      <span
+        aria-hidden="true"
+        className="absolute -start-[3px] top-[215px] z-10 h-12 w-[3px] rounded-full bg-[var(--device-button)] shadow-[inset_0_0_0_1px_var(--device-edge)]"
+      />
+      <span
+        aria-hidden="true"
+        className="absolute -end-[3px] top-[180px] z-10 h-16 w-[3px] rounded-full bg-[var(--device-button)] shadow-[inset_0_0_0_1px_var(--device-edge)]"
+      />
+
+      <div className="relative flex h-full w-full flex-col rounded-[48px] border border-[var(--device-edge)] bg-[var(--device-frame)] p-[3px] shadow-[var(--device-shadow)]">
+        <div className="flex h-full w-full flex-col rounded-[45px] bg-[var(--device-bezel)] p-[10px]">
+          <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-[36px] bg-background">
+            <div className="grid shrink-0 select-none grid-cols-[1fr_auto_1fr] items-center gap-2 px-5 pb-1.5 pt-2.5">
+              <span className="text-[11px] font-semibold tabular-nums text-ink">
+                {statusClock}
+              </span>
+              <span
+                aria-hidden="true"
+                className="relative flex h-[26px] w-[92px] items-center justify-end rounded-full bg-[var(--device-island)] px-2.5"
+              >
+                <span className="size-2 rounded-full bg-[var(--device-button)] ring-1 ring-[var(--device-edge)]" />
+              </span>
+              <span className="flex items-center justify-end gap-1 text-ink">
+                <SignalIcon aria-hidden="true" size={11} />
+                <WiFiIcon aria-hidden="true" size={11} />
+                <BatteryFullIcon aria-hidden="true" size={12} />
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline bg-canvas px-4 py-2.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <SmartphoneIcon aria-hidden="true" size={14} className="shrink-0 text-muted" />
+                <p className="truncate text-[11px] font-medium text-ink">
+                  Anita Field .apk • Offline-Ready
+                </p>
+              </div>
+              <span className="shrink-0 rounded-full border border-hairline bg-surface px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted">
+                Preview
+              </span>
+            </div>
 
         <div className="shrink-0 space-y-2 border-b border-hairline bg-surface px-3 py-3">
           <div className="space-y-1">
@@ -492,7 +553,7 @@ export function RepMobileSimulator({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+        <div className="device-screen-scroll min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3 py-3">
           {notice && !(mobileTab === "beat" && selectedOutlet) ? (
             <InlineNotice tone="healthy" title={notice.title}>
               {notice.body}
@@ -1167,6 +1228,13 @@ export function RepMobileSimulator({
             );
           })}
         </nav>
+
+        <span
+          aria-hidden="true"
+          className="mx-auto mb-2 mt-1.5 block h-1 w-28 shrink-0 rounded-full bg-foreground/25"
+        />
+          </div>
+        </div>
       </div>
     </div>
   );

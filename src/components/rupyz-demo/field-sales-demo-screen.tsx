@@ -1127,15 +1127,20 @@ export function FieldSalesDemoScreen() {
         {showMobileSimulator ? (
           <aside
             aria-label="Field rep mobile app simulator"
-            className="min-w-0 xl:sticky xl:top-4 xl:self-start"
+            className="min-w-0 xl:sticky xl:top-6 xl:self-start"
           >
-            <RepMobileSimulator
-              state={state}
-              onToggleAttendance={handleToggleAttendance}
-              onLogVisit={handleLogVisit}
-              onOnboardOutlet={handleOnboardOutlet}
-              onCreateQuote={handleCreateMobileQuote}
-            />
+            <div className="space-y-2.5">
+              <p className="text-center text-[10px] font-medium tracking-[0.16em] text-muted">
+                REP MOBILE APP (.apk PREVIEW)
+              </p>
+              <RepMobileSimulator
+                state={state}
+                onToggleAttendance={handleToggleAttendance}
+                onLogVisit={handleLogVisit}
+                onOnboardOutlet={handleOnboardOutlet}
+                onCreateQuote={handleCreateMobileQuote}
+              />
+            </div>
           </aside>
         ) : null}
       </div>
