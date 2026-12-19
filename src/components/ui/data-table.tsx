@@ -18,6 +18,8 @@ export interface DataTableColumn<T> {
   cell: (row: T) => ReactNode;
   /** `end` right-aligns and applies tabular numerals (quantities, ₹ values). */
   align?: DataTableAlign;
+  /** Keeps the column pinned to the start edge during horizontal scroll. */
+  sticky?: boolean;
   className?: string;
 }
 
@@ -243,6 +245,7 @@ export function DataTable<T>({
                   className={cx(
                     "whitespace-nowrap px-4 py-2.5 text-start text-[11px] font-medium uppercase tracking-wider text-muted",
                     column.align === "end" && "text-end",
+                    column.sticky && "sticky start-0 z-20 bg-surface",
                     column.className,
                   )}
                 >
@@ -290,6 +293,7 @@ export function DataTable<T>({
                       className={cx(
                         "whitespace-nowrap px-4 py-3 text-[13px] text-ink",
                         column.align === "end" && "tnum text-end",
+                        column.sticky && "sticky start-0 z-[1] bg-surface",
                         column.className,
                       )}
                     >

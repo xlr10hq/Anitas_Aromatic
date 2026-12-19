@@ -14,10 +14,7 @@ import {
   ChatRoundCheckIcon,
   CheckCircleIcon,
   DocumentTextIcon,
-  LockKeyholeIcon,
-  MapPointIcon,
   RefreshCircleIcon,
-  RouteIcon,
   SmartphoneIcon,
   UserCheckIcon,
 } from "@solar-icons/react/linear";
@@ -33,9 +30,15 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { InlineNotice } from "@/components/ui/inline-notice";
 import { StatusPill } from "@/components/ui/status-pill";
 import { cx } from "@/lib/cx";
-import { formatDateOnly, formatInr } from "@/lib/masters";
+import { formatInr } from "@/lib/masters";
 import {
+  addDemoCustomer,
+  addDemoLead,
+  addDemoProduct,
   approveFieldQuote,
+  assignBeatPlanDay,
+  convertLeadToCustomer,
+  createDemoBeat,
   createFieldQuoteFromMobile,
   DEMO_APPROVERS,
   formatDemoTimestamp,
@@ -43,6 +46,7 @@ import {
   loadRupyzDemoState,
   logFieldOutletVisit,
   onboardGeoTaggedOutlet,
+  recordDemoPayment,
   resetRupyzDemoState,
   RUPYZ_FLOW_LABELS,
   RUPYZ_STAGE_LABELS,
@@ -52,28 +56,52 @@ import {
   simulateCustomerRequestChanges,
   toggleRepAttendance,
   updateFieldQuoteQuantities,
+  verifyDemoPayment,
+  type AddDemoCustomerPayload,
+  type AddDemoLeadPayload,
+  type AddDemoProductPayload,
+  type CreateDemoBeatPayload,
   type CreateFieldQuoteFromMobilePayload,
   type DemoApprover,
-  type DemoBeat,
   type DemoFieldOrder,
-  type DemoOutlet,
   type DemoSalesRep,
   type DemoOutletVisit,
   type LogFieldOutletVisitPayload,
   type OnboardGeoTaggedOutletPayload,
+  type RecordDemoPaymentPayload,
   type RupyzDemoState,
 } from "@/lib/rupyz-demo";
 
 import { QuoteReviewDrawer } from "./quote-review-drawer";
 import { RepMobileSimulator } from "./rep-mobile-simulator";
+import {
+  RupyzLeadView,
+  RupyzPaymentView,
+  RupyzTargetView,
+} from "./rupyz-commercial-views";
+import {
+  RupyzBeatsView,
+  type RupyzBeatPlanImportRow,
+} from "./rupyz-beats-view";
+import { RupyzCustomersView } from "./rupyz-customers-view";
+import { RupyzOverviewHub, type RupyzSectionId } from "./rupyz-overview-hub";
+import { RupyzProductsView } from "./rupyz-products-view";
 import { ShelfPhotoDrawer } from "./shelf-photo-drawer";
 
-type DemoTabId = "orders" | "dsr" | "beats" | "visits";
+const RUPYZ_SECTIONS: readonly { id: RupyzSectionId; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "products", label: "Products" },
+  { id: "beat", label: "Beat" },
+  { id: "target", label: "Target" },
+  { id: "staff", label: "Staff" },
+  { id: "customer", label: "Customer" },
+  { id: "orders", label: "Orders" },
+  { id: "payment", label: "Payment" },
+  { id: "lead", label: "Lead" },
+];
 
-const TABS: readonly { id: DemoTabId; label: string }[] = [
-  { id: "orders", label: "Field Orders & Quote Approvals" },
-  { id: "dsr", label: "Daily Sales Report (DSR) & Attendance" },
-  { id: "beats", label: "Beats & Geo-Tagged Outlets" },
+const STAFF_SUB_TABS: readonly { id: "dsr" | "visits"; label: string }[] = [
+  { id: "dsr", label: "DSR & Attendance" },
   { id: "visits", label: "Visit & Geofence Audit" },
 ];
 
@@ -117,17 +145,6 @@ function formatTimeOnly(value: string | null): string {
     minute: "2-digit",
     hour12: false,
   }).format(date);
-}
-
-function daysSinceDateOnly(value: string): number {
-  const [year, month, day] = value.split("-").map(Number);
-
-  if (!year || !month || !day) {
-    return 0;
-  }
-
-  const ordered = new Date(year, month - 1, day);
-  return Math.max(0, Math.floor((Date.now() - ordered.getTime()) / 86_400_000));
 }
 
 function getWhatsAppIndicator(order: DemoFieldOrder): {
@@ -176,7 +193,8 @@ function KpiCard({ label, value, detail, icon: IconComponent, iconClassName }: K
 export function FieldSalesDemoScreen() {
   const [state, setState] = useState<RupyzDemoState | null>(null);
   const [actingAdminId, setActingAdminId] = useState(DEMO_APPROVERS[0].id);
-  const [activeTab, setActiveTab] = useState<DemoTabId>("orders");
+  const [activeSection, setActiveSection] = useState<RupyzSectionId>("overview");
+  const [staffTab, setStaffTab] = useState<"dsr" | "visits">("dsr");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
   const [showMobileSimulator, setShowMobileSimulator] = useState(true);
@@ -274,17 +292,90 @@ export function FieldSalesDemoScreen() {
     }
 
     setState(nextState);
-    setActiveTab("orders");
+    setActiveSection("orders");
     setSelectedOrderId(created.id);
 
     return { orderId: created.id, quoteNumber: created.quote_number };
+  }
+
+  function handleAddProduct(payload: AddDemoProductPayload): void {
+    setState((current) =>
+      current ? addDemoProduct(current, payload) : current,
+    );
+  }
+
+  function handleAddCustomer(payload: AddDemoCustomerPayload): void {
+    setState((current) =>
+      current ? addDemoCustomer(current, payload) : current,
+    );
+  }
+
+  function handleCreateBeat(payload: CreateDemoBeatPayload): void {
+    setState((current) =>
+      current ? createDemoBeat(current, payload) : current,
+    );
+  }
+
+  function handleAssignBeatPlanDay(
+    beatId: string,
+    day: string,
+    repId: string,
+  ): void {
+    setState((current) =>
+      current ? assignBeatPlanDay(current, beatId, day, repId) : current,
+    );
+  }
+
+  function handleImportBeats(rows: CreateDemoBeatPayload[]): void {
+    setState((current) =>
+      current
+        ? rows.reduce((next, row) => createDemoBeat(next, row), current)
+        : current,
+    );
+  }
+
+  function handleImportBeatPlans(rows: RupyzBeatPlanImportRow[]): void {
+    setState((current) =>
+      current
+        ? rows.reduce(
+            (next, row) =>
+              assignBeatPlanDay(next, row.beatId, row.day, row.repId),
+            current,
+          )
+        : current,
+    );
+  }
+
+  function handleRecordPayment(payload: RecordDemoPaymentPayload): void {
+    setState((current) =>
+      current ? recordDemoPayment(current, payload) : current,
+    );
+  }
+
+  function handleVerifyPayment(paymentId: string): void {
+    setState((current) =>
+      current ? verifyDemoPayment(current, paymentId) : current,
+    );
+  }
+
+  function handleAddLead(payload: AddDemoLeadPayload): void {
+    setState((current) =>
+      current ? addDemoLead(current, payload) : current,
+    );
+  }
+
+  function handleConvertLead(leadId: string): void {
+    setState((current) =>
+      current ? convertLeadToCustomer(current, leadId) : current,
+    );
   }
 
   function handleResetDemo(): void {
     setState(resetRupyzDemoState());
     setSelectedOrderId(null);
     setSelectedVisitId(null);
-    setActiveTab("orders");
+    setActiveSection("overview");
+    setStaffTab("dsr");
   }
 
   const header = (
@@ -668,95 +759,6 @@ export function FieldSalesDemoScreen() {
     },
   ];
 
-  const outletColumns: DataTableColumn<DemoOutlet>[] = [
-    {
-      id: "outlet",
-      header: "Outlet",
-      cell: (outlet) => (
-        <div className="space-y-1">
-          <p className="font-medium text-ink">{outlet.name}</p>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-muted">{outlet.area}</span>
-            <span className="inline-flex rounded-full border border-hairline bg-canvas px-2 py-0.5 text-[11px] font-medium text-muted">
-              {outlet.outlet_type}
-            </span>
-          </div>
-        </div>
-      ),
-    },
-    {
-      id: "rupyzId",
-      header: "Rupyz Customer ID",
-      cell: (outlet) => (
-        <span className="tabular-nums text-[12px] text-ink">
-          {outlet.rupyz_customer_id}
-        </span>
-      ),
-    },
-    {
-      id: "beat",
-      header: "Beat",
-      cell: (outlet) => (
-        <span className="text-[12px] text-ink">{outlet.beat_name}</span>
-      ),
-    },
-    {
-      id: "distributor",
-      header: "Mapped Distributor",
-      cell: (outlet) => (
-        <span className="text-[12px] text-ink">
-          {outlet.mapped_distributor ?? "Main Office (Primary)"}
-        </span>
-      ),
-    },
-    {
-      id: "gps",
-      header: "GPS Coordinates",
-      cell: (outlet) => (
-        <span className="inline-flex items-center gap-1.5 tabular-nums text-[12px] text-ink">
-          <MapPointIcon aria-hidden="true" size={14} className="shrink-0 text-muted" />
-          {outlet.lat.toFixed(4)}, {outlet.lng.toFixed(4)}
-        </span>
-      ),
-    },
-    {
-      id: "geo",
-      header: "Geo Verification",
-      cell: (outlet) =>
-        outlet.geo_verified ? (
-          <span className="inline-flex items-center gap-1 rounded-full border border-status-healthy-line bg-status-healthy-soft px-2 py-0.5 text-[11px] font-medium text-status-healthy">
-            <LockKeyholeIcon aria-hidden="true" size={12} className="shrink-0" />
-            Geo-Verified
-          </span>
-        ) : (
-          <StatusPill tone="neutral" label="Geo Pending" />
-        ),
-    },
-    {
-      id: "reorder",
-      header: "Last Order / Reorder",
-      cell: (outlet) => {
-        const overdueDays = daysSinceDateOnly(outlet.last_order_date);
-        const isOverdue = overdueDays > outlet.reorder_cycle_days;
-
-        return (
-          <div className="space-y-1">
-            <p className="text-[12px] tabular-nums text-ink">
-              {formatDateOnly(outlet.last_order_date)}
-            </p>
-            {isOverdue ? (
-              <StatusPill tone="warning" label="30d Overdue" />
-            ) : (
-              <span className="text-[11px] tabular-nums text-muted">
-                {overdueDays}d since last order
-              </span>
-            )}
-          </div>
-        );
-      },
-    },
-  ];
-
   const visitColumns: DataTableColumn<DemoOutletVisit>[] = [
     {
       id: "outlet",
@@ -855,8 +857,6 @@ export function FieldSalesDemoScreen() {
     },
   ];
 
-  const beatSummary: DemoBeat[] = state.beats;
-
   return (
     <div className="space-y-5">
       {header}
@@ -869,224 +869,266 @@ export function FieldSalesDemoScreen() {
       >
         <div className="min-w-0 space-y-5">
           <InlineNotice tone="warning" title="Simulated demo data — no backend schema changes">
-            Field reps, outlet geo-tags, quotes and WhatsApp deliveries are seeded in this
-            browser&apos;s sessionStorage. Office approvals and customer replies are simulated
-            locally; use Reset Demo to restore the fixtures.
+            Field reps, outlet geo-tags, products, quotes, payments and leads are seeded in
+            this browser&apos;s sessionStorage. Office approvals and customer replies are
+            simulated locally; use Reset Demo to restore the fixtures.
           </InlineNotice>
 
-          <div
-            className={cx(
-              "grid gap-3 sm:grid-cols-2",
-              showMobileSimulator ? "2xl:grid-cols-4" : "xl:grid-cols-4",
-            )}
-          >
-        <KpiCard
-          label="Active Reps on Field"
-          value={String(activeReps.length)}
-          detail={`${activeReps.length} of ${state.salesReps.length} reps punched in today`}
-          icon={UsersGroupRoundedBoldIcon}
-          iconClassName="bg-canvas text-ink"
-        />
-        <KpiCard
-          label="Pending Quote Approvals"
-          value={String(pendingApprovalTotal)}
-          detail={`${pendingQuotes.length} new · ${changeRequests.length} changes requested`}
-          icon={ClockCircleBoldIcon}
-          iconClassName="bg-status-warning-soft text-status-warning"
-        />
-        <KpiCard
-          label="Awaiting Customer WhatsApp"
-          value={String(awaitingWhatsApp.length)}
-          detail={`${awaitingWhatsApp.length} approved ${awaitingWhatsApp.length === 1 ? "quote" : "quotes"} awaiting reply`}
-          icon={ChatRoundCheckBoldIcon}
-          iconClassName="bg-canvas text-ink"
-        />
-        <KpiCard
-          label="Confirmed Orders Today"
-          value={String(confirmedToday.length)}
-          detail={`${formatInr(confirmedTodayValue)} booked today`}
-          icon={BagCheckBoldIcon}
-          iconClassName="bg-status-healthy-soft text-status-healthy"
-        />
-      </div>
-
-      <div
-        role="group"
-        aria-label="Field sales demo sections"
-        className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border border-hairline bg-surface p-1"
-      >
-        {TABS.map((tab) => {
-          const isActive = activeTab === tab.id;
-
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              aria-pressed={isActive}
-              onClick={() => setActiveTab(tab.id)}
-              className={cx(
-                "whitespace-nowrap rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors",
-                isActive
-                  ? "bg-action text-action-ink"
-                  : "text-muted hover:bg-elevated hover:text-ink",
-              )}
+          <div className="overflow-x-auto pb-1">
+            <div
+              role="group"
+              aria-label="Rupyz modules"
+              className="inline-flex min-w-max items-center gap-1 rounded-full border border-hairline bg-surface p-1"
             >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+              {RUPYZ_SECTIONS.map((section) => {
+                const isActive = activeSection === section.id;
 
-      {activeTab === "orders" ? (
-        <DataTable
-          label="Field orders and quote approvals"
-          columns={orderColumns}
-          rows={state.orders}
-          getRowId={(order) => order.id}
-          getSearchText={(order) =>
-            [
-              order.quote_number,
-              order.order_number ?? "",
-              order.rupyz_order_id,
-              order.outlet_name,
-              order.rep_name,
-              order.customer_phone,
-              order.approved_by_name ?? "",
-              order.scheme_code ?? "",
-            ].join(" ")
-          }
-          searchPlaceholder="Search quotes, orders, outlets, reps or approvers"
-          tabs={ORDER_FILTER_TABS}
-          defaultTabId="all"
-          tabVariant="pills"
-          onRowClick={(order) => setSelectedOrderId(order.id)}
-          emptyState={
-            <EmptyState
-              icon={BillListIcon}
-              title="No quotes match this filter"
-              description="Adjust the sub-filter or reset the demo to restore the seeded quote pipeline."
-            />
-          }
-          pageSize={10}
-        />
-      ) : null}
-
-      {activeTab === "dsr" ? (
-        <DataTable
-          label="Daily sales report and attendance"
-          columns={repColumns}
-          rows={state.salesReps}
-          getRowId={(rep) => rep.id}
-          getSearchText={(rep) => `${rep.name} ${rep.territory} ${rep.phone}`}
-          searchPlaceholder="Search reps or territories"
-          emptyState={
-            <EmptyState
-              icon={UsersGroupRoundedBoldIcon}
-              title="No attendance logged"
-              description="Field rep punch times and DSR metrics will appear here."
-            />
-          }
-          pageSize={10}
-        />
-      ) : null}
-
-      {activeTab === "beats" ? (
-        <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {beatSummary.map((beat) => {
-              const complete = beat.visited_count >= beat.outlet_count;
-
-              return (
-                <div
-                  key={beat.id}
-                  className="rounded-xl border border-hairline bg-surface p-4"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <RouteIcon
-                        aria-hidden="true"
-                        size={16}
-                        className="shrink-0 text-muted"
-                      />
-                      <p className="truncate text-[13px] font-medium text-ink">
-                        {beat.name}
-                      </p>
-                    </div>
-                    <StatusPill
-                      tone={complete ? "healthy" : "neutral"}
-                      label={complete ? "Covered" : "In Progress"}
-                    />
-                  </div>
-                  <p className="mt-2 text-[11px] leading-5 text-muted">{beat.area}</p>
-                  <div className="mt-3 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-muted">{beat.day} · {beat.rep_name}</span>
-                    <span className="tabular-nums font-medium text-ink">
-                      {beat.visited_count}/{beat.outlet_count} visited
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
+                return (
+                  <button
+                    key={section.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      setActiveSection(section.id);
+                      if (section.id === "staff") {
+                        setStaffTab("dsr");
+                      }
+                    }}
+                    className={cx(
+                      "whitespace-nowrap rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors",
+                      isActive
+                        ? "bg-action text-action-ink"
+                        : "text-muted hover:bg-elevated hover:text-ink",
+                    )}
+                  >
+                    {section.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <DataTable
-            label="Beats and geo-tagged outlets"
-            columns={outletColumns}
-            rows={state.outlets}
-            getRowId={(outlet) => outlet.id}
-            getSearchText={(outlet) =>
-              [
-                outlet.name,
-                outlet.area,
-                outlet.rupyz_customer_id,
-                outlet.beat_name,
-                outlet.mapped_distributor ?? "Main Office",
-                outlet.outlet_type,
-              ].join(" ")
-            }
-            searchPlaceholder="Search outlets, Rupyz IDs, beats or distributors"
-            emptyState={
-              <EmptyState
-                icon={RouteIcon}
-                title="No geo-tagged outlets"
-                description="Outlet master records and GPS lock status will appear here."
-              />
-            }
-            pageSize={10}
-          />
-        </div>
-      ) : null}
-
-      {activeTab === "visits" ? (
-        <DataTable
-          label="Visit and geofence audit"
-          columns={visitColumns}
-          rows={state.visits}
-          getRowId={(visit) => visit.id}
-          getSearchText={(visit) =>
-            [
-              visit.outlet_name,
-              visit.rep_name,
-              visit.no_order_reason ?? "",
-              visit.notes ?? "",
-              `${visit.distance_from_outlet_m}m`,
-            ].join(" ")
-          }
-          searchPlaceholder="Search outlets, reps or no-order reasons"
-          emptyState={
-            <EmptyState
-              icon={CameraIcon}
-              title="No visits audited"
-              description="Check-in distances, geofence flags and shelf photos will appear here."
+          {activeSection === "overview" ? (
+            <RupyzOverviewHub
+              state={state}
+              onNavigate={(section) => {
+                if (section === "staff") {
+                  setStaffTab("dsr");
+                }
+                setActiveSection(section);
+              }}
             />
-          }
-          pageSize={10}
-        />
-      ) : null}
+          ) : null}
+
+          {activeSection === "products" ? (
+            <RupyzProductsView state={state} onAddProduct={handleAddProduct} />
+          ) : null}
+
+          {activeSection === "beat" ? (
+            <RupyzBeatsView
+              state={state}
+              onCreateBeat={handleCreateBeat}
+              onAssignBeatPlanDay={handleAssignBeatPlanDay}
+              onImportBeats={handleImportBeats}
+              onImportBeatPlans={handleImportBeatPlans}
+            />
+          ) : null}
+
+          {activeSection === "target" ? <RupyzTargetView state={state} /> : null}
+
+          {activeSection === "staff" ? (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-[20px] font-normal leading-tight tracking-[-0.02em] text-ink">
+                  Staff
+                </h2>
+                <p className="text-[12px] text-muted">
+                  Field attendance, daily sales report and visit geofence audit.
+                </p>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Staff sub-views"
+                className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border border-hairline bg-surface p-1"
+              >
+                {STAFF_SUB_TABS.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={staffTab === tab.id}
+                    onClick={() => setStaffTab(tab.id)}
+                    className={cx(
+                      "whitespace-nowrap rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors",
+                      staffTab === tab.id
+                        ? "bg-action text-action-ink"
+                        : "text-muted hover:bg-elevated hover:text-ink",
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {staffTab === "dsr" ? (
+                <DataTable
+                  label="Daily sales report and attendance"
+                  columns={repColumns}
+                  rows={state.salesReps}
+                  getRowId={(rep) => rep.id}
+                  getSearchText={(rep) => `${rep.name} ${rep.territory} ${rep.phone}`}
+                  searchPlaceholder="Search reps or territories"
+                  emptyState={
+                    <EmptyState
+                      icon={UsersGroupRoundedBoldIcon}
+                      title="No attendance logged"
+                      description="Field rep punch times and DSR metrics will appear here."
+                    />
+                  }
+                  pageSize={10}
+                />
+              ) : (
+                <DataTable
+                  label="Visit and geofence audit"
+                  columns={visitColumns}
+                  rows={state.visits}
+                  getRowId={(visit) => visit.id}
+                  getSearchText={(visit) =>
+                    [
+                      visit.outlet_name,
+                      visit.rep_name,
+                      visit.no_order_reason ?? "",
+                      visit.notes ?? "",
+                      `${visit.distance_from_outlet_m}m`,
+                    ].join(" ")
+                  }
+                  searchPlaceholder="Search outlets, reps or no-order reasons"
+                  emptyState={
+                    <EmptyState
+                      icon={CameraIcon}
+                      title="No visits audited"
+                      description="Check-in distances, geofence flags and shelf photos will appear here."
+                    />
+                  }
+                  pageSize={10}
+                />
+              )}
+            </div>
+          ) : null}
+
+          {activeSection === "customer" ? (
+            <RupyzCustomersView
+              state={state}
+              onAddCustomer={handleAddCustomer}
+              onLogVisit={handleLogVisit}
+              onCreateQuote={handleCreateMobileQuote}
+            />
+          ) : null}
+
+          {activeSection === "orders" ? (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-[20px] font-normal leading-tight tracking-[-0.02em] text-ink">
+                  Field Orders &amp; Quote Approvals
+                </h2>
+                <p className="text-[12px] text-muted">
+                  Click any row to open the horizontal approval drawer, WhatsApp preview and
+                  Distributor Load Sheet.
+                </p>
+              </div>
+
+              <div
+                className={cx(
+                  "grid gap-3 sm:grid-cols-2",
+                  showMobileSimulator ? "2xl:grid-cols-4" : "xl:grid-cols-4",
+                )}
+              >
+                <KpiCard
+                  label="Active Reps on Field"
+                  value={String(activeReps.length)}
+                  detail={`${activeReps.length} of ${state.salesReps.length} reps punched in today`}
+                  icon={UsersGroupRoundedBoldIcon}
+                  iconClassName="bg-canvas text-ink"
+                />
+                <KpiCard
+                  label="Pending Quote Approvals"
+                  value={String(pendingApprovalTotal)}
+                  detail={`${pendingQuotes.length} new · ${changeRequests.length} changes requested`}
+                  icon={ClockCircleBoldIcon}
+                  iconClassName="bg-status-warning-soft text-status-warning"
+                />
+                <KpiCard
+                  label="Awaiting Customer WhatsApp"
+                  value={String(awaitingWhatsApp.length)}
+                  detail={`${awaitingWhatsApp.length} approved ${awaitingWhatsApp.length === 1 ? "quote" : "quotes"} awaiting reply`}
+                  icon={ChatRoundCheckBoldIcon}
+                  iconClassName="bg-canvas text-ink"
+                />
+                <KpiCard
+                  label="Confirmed Orders Today"
+                  value={String(confirmedToday.length)}
+                  detail={`${formatInr(confirmedTodayValue)} booked today`}
+                  icon={BagCheckBoldIcon}
+                  iconClassName="bg-status-healthy-soft text-status-healthy"
+                />
+              </div>
+
+              <DataTable
+                label="Field orders and quote approvals"
+                columns={orderColumns}
+                rows={state.orders}
+                getRowId={(order) => order.id}
+                getSearchText={(order) =>
+                  [
+                    order.quote_number,
+                    order.order_number ?? "",
+                    order.rupyz_order_id,
+                    order.outlet_name,
+                    order.rep_name,
+                    order.customer_phone,
+                    order.approved_by_name ?? "",
+                    order.scheme_code ?? "",
+                  ].join(" ")
+                }
+                searchPlaceholder="Search quotes, orders, outlets, reps or approvers"
+                tabs={ORDER_FILTER_TABS}
+                defaultTabId="all"
+                tabVariant="pills"
+                onRowClick={(order) => setSelectedOrderId(order.id)}
+                emptyState={
+                  <EmptyState
+                    icon={BillListIcon}
+                    title="No quotes match this filter"
+                    description="Adjust the sub-filter or reset the demo to restore the seeded quote pipeline."
+                  />
+                }
+                pageSize={10}
+              />
+            </div>
+          ) : null}
+
+          {activeSection === "payment" ? (
+            <RupyzPaymentView
+              state={state}
+              onRecordPayment={handleRecordPayment}
+              onVerifyPayment={handleVerifyPayment}
+            />
+          ) : null}
+
+          {activeSection === "lead" ? (
+            <RupyzLeadView
+              state={state}
+              onAddLead={handleAddLead}
+              onConvertLead={handleConvertLead}
+            />
+          ) : null}
         </div>
 
         {showMobileSimulator ? (
-          <aside aria-label="Field rep mobile app simulator" className="min-w-0 xl:sticky xl:top-4 xl:self-start">
+          <aside
+            aria-label="Field rep mobile app simulator"
+            className="min-w-0 xl:sticky xl:top-4 xl:self-start"
+          >
             <RepMobileSimulator
               state={state}
               onToggleAttendance={handleToggleAttendance}

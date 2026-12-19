@@ -31,7 +31,6 @@ import { StatusPill } from "@/components/ui/status-pill";
 import { cx } from "@/lib/cx";
 import { formatInr } from "@/lib/masters";
 import {
-  DEMO_CATALOG_SKUS,
   DEMO_DEFAULT_DISTRIBUTORS,
   DEMO_NO_ORDER_REASONS,
   formatDemoTimestamp,
@@ -196,7 +195,8 @@ export function RepMobileSimulator({
     ? resolveDemoOutletRoute(selectedOutlet)
     : null;
   const isPrimaryOutlet = selectedOutletRoute?.order_flow === "primary_distributor";
-  const quoteLines = DEMO_CATALOG_SKUS.map((sku) => {
+  const quoteCatalog = state.products.filter((product) => product.is_active);
+  const quoteLines = quoteCatalog.map((sku) => {
     const availableStock = isPrimaryOutlet
       ? sku.main_office_stock
       : sku.distributor_stock;
@@ -316,10 +316,12 @@ export function RepMobileSimulator({
       return;
     }
 
-    const lines = DEMO_CATALOG_SKUS.map((sku) => ({
-      sku_code: sku.sku_code,
-      billed_qty: quoteQuantities[sku.sku_code] ?? 0,
-    })).filter((line) => line.billed_qty > 0);
+    const lines = quoteCatalog
+      .map((sku) => ({
+        sku_code: sku.sku_code,
+        billed_qty: quoteQuantities[sku.sku_code] ?? 0,
+      }))
+      .filter((line) => line.billed_qty > 0);
 
     if (lines.length === 0) {
       setQuoteError("Add at least one SKU to submit a quote.");
